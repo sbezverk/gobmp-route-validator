@@ -1,0 +1,11 @@
+# Force the JVM (used by Bazel's Java-based tools) to prefer IPv4 to avoid connection
+# resets on networks where IPv6 routing to external proxies is unreliable.
+startup --host_jvm_args=-Djava.net.preferIPv4Stack=true
+
+# Pass GOPROXY through to repository fetch rules so fetch_repo uses the same
+# proxy/direct setting as plain `go` commands on this machine.
+# Falls back to direct (no proxy) if the env var is unset.
+common --repo_env=GOPROXY
+common --repo_env=GONOSUMCHECK
+common --repo_env=GONOSUMDB
+common --repo_env=GOFLAGS

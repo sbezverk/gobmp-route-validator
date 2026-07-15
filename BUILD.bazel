@@ -1,0 +1,26 @@
+load("@gazelle//:def.bzl", "gazelle")
+
+# gazelle:prefix github.com/sbezverk/gobmp-route-validator
+gazelle(name = "gazelle")
+
+gazelle(
+    name = "gazelle-update-repos",
+    args = [
+        "-from_file=go.mod",
+        "-to_macro=deps.bzl%go_dependencies",
+        "-prune",
+    ],
+    command = "update-repos",
+)
+
+alias(
+    name = "gobmp-route-validator",
+    actual = "//cmd:cmd",
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "gobmp_route_validator",
+    actual = "//cmd:cmd",
+    visibility = ["//visibility:public"],
+)

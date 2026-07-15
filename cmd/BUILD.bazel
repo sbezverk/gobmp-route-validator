@@ -1,0 +1,213 @@
+load("@rules_go//go:def.bzl", "go_binary", "go_library")
+load("@rules_oci//oci:defs.bzl", "oci_image", "oci_image_index", "oci_load", "oci_push")
+load("@rules_pkg//:pkg.bzl", "pkg_tar")
+
+go_library(
+    name = "cmd_lib",
+    srcs = ["gobmp_route_validator.go"],
+    importpath = "github.com/sbezverk/gobmp-route-validator/cmd",
+    visibility = ["//visibility:private"],
+    deps = [
+        "@com_github_golang_glog//:glog",
+        "@com_github_sbezverk_gobmp//pkg/bgp",
+        "@com_github_sbezverk_gobmp//pkg/kafka",
+        "@com_github_sbezverk_gobmp//pkg/message",
+        "@com_github_sbezverk_tools//:tools",
+        "@com_github_sbezverk_tools//kafka_consumer",
+    ],
+)
+
+go_binary(
+    name = "cmd",
+    embed = [":cmd_lib"],
+    pure = "on",
+    visibility = ["//visibility:public"],
+)
+
+# Linux amd64 binary specifically for container images.
+go_binary(
+    name = "cmd_linux_amd64",
+    embed = [":cmd_lib"],
+    goarch = "amd64",
+    goos = "linux",
+    pure = "on",
+    visibility = ["//visibility:public"],
+)
+
+go_binary(
+    name = "cmd_prod_linux_amd64",
+    embed = [":cmd_lib"],
+    gc_linkopts = [
+        "-s",
+        "-w",
+    ],
+    goarch = "amd64",
+    goos = "linux",
+    pure = "on",
+    visibility = ["//visibility:public"],
+)
+
+pkg_tar(
+    name = "app_layer_amd64",
+    srcs = [":cmd_linux_amd64"],
+    package_dir = "/app",
+)
+
+pkg_tar(
+    name = "app_prod_layer_amd64",
+    srcs = [":cmd_prod_linux_amd64"],
+    package_dir = "/app",
+)
+
+# ARM64 binary for container images.
+go_binary(
+    name = "cmd_linux_arm64",
+    embed = [":cmd_lib"],
+    goarch = "arm64",
+    goos = "linux",
+    pure = "on",
+    visibility = ["//visibility:public"],
+)
+
+go_binary(
+    name = "cmd_prod_linux_arm64",
+    embed = [":cmd_lib"],
+    gc_linkopts = [
+        "-s",
+        "-w",
+    ],
+    goarch = "arm64",
+    goos = "linux",
+    pure = "on",
+    visibility = ["//visibility:public"],
+)
+
+pkg_tar(
+    name = "app_layer_arm64",
+    srcs = [":cmd_linux_arm64"],
+    package_dir = "/app",
+)
+
+pkg_tar(
+    name = "app_prod_layer_arm64",
+    srcs = [":cmd_prod_linux_arm64"],
+    package_dir = "/app",
+)
+
+oci_image(
+    name = "image_linux_amd64",
+    base = "@distroless_static_amd64_linux_amd64",
+    entrypoint = ["/app/cmd_linux_amd64"],
+    tars = [":app_layer_amd64"],
+)
+
+oci_image(
+    name = "image_linux_arm64",
+    base = "@distroless_static_arm64_linux_arm64_v8",
+    entrypoint = ["/app/cmd_linux_arm64"],
+    tars = [":app_layer_arm64"],
+)
+
+oci_image(
+    name = "image_prod_linux_amd64",
+    base = "@distroless_static_amd64_linux_amd64",
+    entrypoint = ["/app/cmd_prod_linux_amd64"],
+    tars = [":app_prod_layer_amd64"],
+    user = "65532:65532",
+    workdir = "/app",
+)
+
+oci_image(
+    name = "image_prod_linux_arm64",
+    base = "@distroless_static_arm64_linux_arm64_v8",
+    entrypoint = ["/app/cmd_prod_linux_arm64"],
+    tars = [":app_prod_layer_arm64"],
+    user = "65532:65532",
+    workdir = "/app",
+)
+
+# Multi-arch manifest index (linux/amd64 + linux/arm64).
+# Mac ARM64 (darwin/arm64) uses the linux/arm64 image via Docker Desktop.
+oci_image_index(
+    name = "image_index",
+    images = [
+        ":image_linux_amd64",
+        ":image_linux_arm64",
+    ],
+)
+
+oci_image_index(
+    name = "image_prod_index",
+    images = [
+        ":image_prod_linux_amd64",
+        ":image_prod_linux_arm64",
+    ],
+)
+
+oci_load(
+    name = "load_linux_amd64",
+    image = ":image_linux_amd64",
+    repo_tags = [
+        "gobmp-route-validator:testbed",
+        "sbezverk/gobmp-route-validator:latest",
+    ],
+)
+
+oci_load(
+    name = "load_linux_arm64",
+    image = ":image_linux_arm64",
+    repo_tags = [
+        "gobmp-route-validator:testbed",
+        "sbezverk/gobmp-route-validator:latest",
+    ],
+)
+
+oci_load(
+    name = "load_prod_linux_amd64",
+    image = ":image_prod_linux_amd64",
+    repo_tags = [
+        "gobmp-route-validator:production",
+        "sbezverk/gobmp-route-validator:production",
+    ],
+)
+
+oci_load(
+    name = "load_prod_linux_arm64",
+    image = ":image_prod_linux_arm64",
+    repo_tags = [
+        "gobmp-route-validator:production",
+        "sbezverk/gobmp-route-validator:production",
+    ],
+)
+
+# Push the multi-arch manifest to the registry.
+# Pass an explicit tag at runtime, for example:
+#   bazel run //cmd:push -- --tag ai-test
+oci_push(
+    name = "push",
+    image = ":image_index",
+    repository = "index.docker.io/sbezverk/gobmp-route-validator",
+)
+
+oci_push(
+    name = "push_latest",
+    image = ":image_index",
+    remote_tags = ["latest"],
+    repository = "index.docker.io/sbezverk/gobmp-route-validator",
+)
+
+# Production image push target. This uses stripped binaries.
+# Pass an explicit tag at runtime, for example:
+#   bazel run //cmd:push_prod -- --tag v0.1.0
+oci_push(
+    name = "push_prod",
+    image = ":image_prod_index",
+    repository = "index.docker.io/sbezverk/gobmp-route-validator",
+)
+
+oci_push(
+    name = "push_prod_latest",
+    image = ":image_prod_index",
+    remote_tags = ["production"],
+    repository = "index.docker.io/sbezverk/gobmp-route-validator",
+)

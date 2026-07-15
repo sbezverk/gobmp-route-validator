@@ -1,0 +1,10 @@
+# Exclude Bazel output symlinks - they are large and not needed in the Docker
+# build context. Bazel inside the container will create its own output tree.
+bazel-*
+
+# Test results and generated files
+test/scripts/results/
+
+# Editor / OS noise
+.DS_Store
+*.swp
