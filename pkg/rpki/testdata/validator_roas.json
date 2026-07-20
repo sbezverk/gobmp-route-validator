@@ -1,0 +1,44 @@
+{
+  "metadata": {
+    "generated": 1784192685,
+    "generatedTime": "2026-07-16T09:04:45Z"
+  },
+  "roas": [
+    {
+      "asn": "AS65000",
+      "prefix": "10.0.0.0/8",
+      "maxLength": 16,
+      "ta": "test"
+    },
+    {
+      "asn": "AS65000",
+      "prefix": "10.0.0.0/8",
+      "maxLength": 24,
+      "ta": "test"
+    },
+    {
+      "asn": "AS65001",
+      "prefix": "10.0.0.0/8",
+      "maxLength": 16,
+      "ta": "test"
+    },
+    {
+      "asn": "AS65002",
+      "prefix": "10.0.1.0/24",
+      "maxLength": 24,
+      "ta": "test"
+    },
+    {
+      "asn": "AS65003",
+      "prefix": "192.0.2.1/24",
+      "maxLength": 24,
+      "ta": "test"
+    },
+    {
+      "asn": "AS65010",
+      "prefix": "2001:db8::/32",
+      "maxLength": 48,
+      "ta": "test"
+    }
+  ]
+}

@@ -8,12 +8,16 @@ go_library(
     importpath = "github.com/sbezverk/gobmp-route-validator/cmd",
     visibility = ["//visibility:private"],
     deps = [
+        "//pkg/common_types",
+        "//pkg/rpki",
+        "//pkg/validator",
         "@com_github_golang_glog//:glog",
         "@com_github_sbezverk_gobmp//pkg/bgp",
         "@com_github_sbezverk_gobmp//pkg/kafka",
         "@com_github_sbezverk_gobmp//pkg/message",
         "@com_github_sbezverk_tools//:tools",
         "@com_github_sbezverk_tools//kafka_consumer",
+        "@com_github_sbezverk_tools//stats_server",
     ],
 )
 
@@ -149,6 +153,7 @@ oci_load(
     image = ":image_linux_amd64",
     repo_tags = [
         "gobmp-route-validator:testbed",
+        "sbezverk/gobmp-route-validator:testbed",
         "sbezverk/gobmp-route-validator:latest",
     ],
 )
@@ -158,6 +163,7 @@ oci_load(
     image = ":image_linux_arm64",
     repo_tags = [
         "gobmp-route-validator:testbed",
+        "sbezverk/gobmp-route-validator:testbed",
         "sbezverk/gobmp-route-validator:latest",
     ],
 )

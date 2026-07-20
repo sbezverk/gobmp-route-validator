@@ -54,8 +54,23 @@ Push the `latest` image to Docker Hub:
 bazel run //cmd:push_latest
 ```
 
+Push the multi-arch image with an explicit tag:
+
+```bash
+bazel run //cmd:push -- --tag testbed
+```
+
 Push the stripped production image:
 
 ```bash
 bazel run //cmd:push_prod_latest
 ```
+
+Push the stripped production image with an explicit tag:
+
+```bash
+bazel run //cmd:push_prod -- --tag v0.1.0
+```
+
+Pushing an existing Docker tag updates that tag to the newly built image,
+unless the remote registry has tag immutability enabled.

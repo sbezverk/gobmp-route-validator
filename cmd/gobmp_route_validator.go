@@ -12,52 +12,31 @@ import (
 
 	"github.com/golang/glog"
 	"github.com/sbezverk/tools"
+	statsserver "github.com/sbezverk/tools/stats_server"
 
+	commontypes "github.com/sbezverk/gobmp-route-validator/pkg/common_types"
+	"github.com/sbezverk/gobmp-route-validator/pkg/rpki"
+	"github.com/sbezverk/gobmp-route-validator/pkg/validator"
 	gobmptopics "github.com/sbezverk/gobmp/pkg/kafka"
 	gobmpmessage "github.com/sbezverk/gobmp/pkg/message"
 	"github.com/sbezverk/tools/kafka_consumer"
 )
 
 var (
-	kafkaAddr string
+	kafkaAddr    string
+	rpkiEnabled  bool
+	statsSrvAddr string
 )
+
+const statsStartupCheckTimeout = 250 * time.Millisecond
 
 func init() {
 	flag.StringVar(&kafkaAddr, "kafka", "127.0.0.1:9092", "Kafka server address (default: 127.0.0.1:9092)")
+	flag.BoolVar(&rpkiEnabled, "rpki", true, "Enable RPKI validation (default: true)")
+	flag.StringVar(&statsSrvAddr, "stats", ":8080", "Stats server address (default: :8080)")
 }
 
-type ProcessorFunc func(ctx context.Context, msgChan <-chan *kafka_consumer.ObservedKafkaMessage)
-
-type TopicProcessor struct {
-	TopicName   string                                    // Kafka topic name
-	MsgChn      chan *kafka_consumer.ObservedKafkaMessage // Channel for incoming messages
-	ProcessFunc ProcessorFunc                             // Function to process batches
-}
-
-type InspectionEnvelope struct {
-	Topic     string
-	Partition int32
-	Offset    int64
-	Raw       []byte
-	Route     *RouteToInspect
-}
-
-type RouteToInspect struct {
-	Action      string
-	Prefix      string
-	PrefixLen   int
-	IsIPv4      bool
-	OriginAS    uint32
-	ASPath      []uint32
-	PeerASN     uint32
-	PeerIP      net.IP
-	BMPSourceIP net.IP
-	PeerType    uint8
-	PathID      int32
-	Timestamp   time.Time
-}
-
-func tempProcFunc(ctx context.Context, msgChan <-chan *kafka_consumer.ObservedKafkaMessage) {
+func tempProcFunc(ctx context.Context, msgChan <-chan *kafka_consumer.ObservedKafkaMessage, validators []validator.RouteValidator) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -74,11 +53,13 @@ func tempProcFunc(ctx context.Context, msgChan <-chan *kafka_consumer.ObservedKa
 				continue
 			}
 			if m.Action == "add" {
-				if m.BaseAttributes == nil {
-					glog.Errorf("missing base attributes in message from topic %s", msg.Topic)
+				if m.Prefix == "" {
 					continue
 				}
-				route := &RouteToInspect{
+				if m.BaseAttributes == nil {
+					continue
+				}
+				route := &commontypes.RouteToInspect{
 					Action:      m.Action,
 					Prefix:      m.Prefix,
 					PrefixLen:   int(m.PrefixLen),
@@ -92,15 +73,28 @@ func tempProcFunc(ctx context.Context, msgChan <-chan *kafka_consumer.ObservedKa
 					PathID:      m.PathID,
 					Timestamp:   routeTimestamp(m.Timestamp, msg.Timestamp),
 				}
-				env := &InspectionEnvelope{
+				env := &commontypes.InspectionEnvelope{
 					Topic:     msg.Topic,
 					Partition: msg.Partition,
 					Offset:    msg.Offset,
 					Raw:       msg.Raw,
 					Route:     route,
 				}
-				// Processing delete message is probably not needed.
-				glog.Infof("Received message from topic %s: %+v", msg.Topic, env)
+				if glog.V(9) {
+					glog.Infof("Received message from topic %s: %+v", msg.Topic, env.Route)
+				}
+				for _, validator := range validators {
+					if validator != nil {
+						result := validator.Validate(ctx, route)
+						if result.State != "valid" && result.State != "not_found" {
+							glog.Warningf("calling %s validator for route: %+v, result: %+v", validator.Name(), route, result)
+						} else {
+							if glog.V(9) {
+								glog.Infof("calling %s validator for route: %+v, result: %+v", validator.Name(), route, result)
+							}
+						}
+					}
+				}
 			}
 		}
 	}
@@ -120,20 +114,6 @@ func main() {
 
 	glog.Info(logo)
 
-	var err error
-
-	topicProcessors := []TopicProcessor{
-		{
-			TopicName:   gobmptopics.UnicastMessageV4Topic,
-			MsgChn:      make(chan *kafka_consumer.ObservedKafkaMessage, 1000),
-			ProcessFunc: tempProcFunc,
-		},
-		{
-			TopicName:   gobmptopics.UnicastMessageV6Topic,
-			MsgChn:      make(chan *kafka_consumer.ObservedKafkaMessage, 1000),
-			ProcessFunc: tempProcFunc,
-		},
-	}
 	// Root context: cancelled when a shutdown signal (SIGINT/SIGTERM) is received.
 	// This allows retry loops in the Kafka consumer constructor to be interrupted
 	// cleanly if the operator wants to stop the application before it connects.
@@ -145,6 +125,90 @@ func main() {
 		cancelCtx()
 	}()
 
+	statsSrv, err := statsserver.New(statsSrvAddr, time.Now().UTC())
+	if err != nil {
+		glog.Errorf("failed to instantiate stats server: %v", err)
+		os.Exit(1)
+	}
+	statsSrvErrCh, err := startStatsServer(ctx, statsSrv)
+	if err != nil {
+		glog.Errorf("failed to start stats server: %v", err)
+		os.Exit(1)
+	}
+	if glog.V(5) {
+		glog.Infof("stats server started: address=%s", statsSrv.Addr())
+	}
+
+	var rpkiValidator *rpki.Validator
+	validators := []validator.RouteValidator{}
+	rpkiCfg := rpki.ValidatorConfig{
+		SourceType:        "url",
+		SourceFormat:      "json",
+		VRPFile:           "/tmp/vrps.cache.json",
+		VRPURL:            []string{"https://rpki-validator.ripe.net/json", "https://console.rpki-client.org/rpki.json"},
+		LoadRetryInterval: 1 * time.Minute,
+		RefreshInterval:   15 * time.Minute,
+		FetchTimeout:      120 * time.Second,
+		MaxResponseBytes:  256 * 1024 * 1024, // 256 MB
+		RequireInitial:    true,
+		LogInvalid:        true,
+		LogValid:          true,
+		StaleAfter:        1 * time.Hour,
+		ExpireAfter:       24 * time.Hour,
+	}
+	if glog.V(5) {
+		glog.Infof("RPKI config: enabled=%t source_type=%s source_format=%s vrp_file=%s vrp_urls=%v load_retry_interval=%s refresh_interval=%s fetch_timeout=%s max_response_bytes=%d require_initial=%t stale_after=%s expire_after=%s",
+			rpkiEnabled, rpkiCfg.SourceType, rpkiCfg.SourceFormat, rpkiCfg.VRPFile, rpkiCfg.VRPURL, rpkiCfg.LoadRetryInterval,
+			rpkiCfg.RefreshInterval, rpkiCfg.FetchTimeout, rpkiCfg.MaxResponseBytes, rpkiCfg.RequireInitial, rpkiCfg.StaleAfter, rpkiCfg.ExpireAfter)
+	}
+	if rpkiEnabled {
+		if glog.V(5) {
+			glog.Infof("initializing RPKI validator")
+		}
+		rpkiValidator, err = rpki.NewValidator(&rpkiCfg, statsSrv)
+		if err != nil {
+			glog.Errorf("failed to create RPKI validator: %v, rpki check will be disabled", err)
+			rpkiEnabled = false
+		} else {
+			if glog.V(5) {
+				glog.Infof("RPKI validator initialized")
+			}
+			validators = append(validators, &validator.RPKIRouteValidator{Validator: rpkiValidator})
+		}
+	}
+
+	processorFunc := func(
+		ctx context.Context,
+		msgChan <-chan *kafka_consumer.ObservedKafkaMessage,
+	) {
+		tempProcFunc(ctx, msgChan, validators)
+	}
+
+	topicProcessors := []commontypes.TopicProcessor{
+		{
+			TopicName:   gobmptopics.UnicastMessageV4Topic,
+			MsgChn:      make(chan *kafka_consumer.ObservedKafkaMessage, 1000),
+			ProcessFunc: processorFunc,
+		},
+		{
+			TopicName:   gobmptopics.UnicastMessageV6Topic,
+			MsgChn:      make(chan *kafka_consumer.ObservedKafkaMessage, 1000),
+			ProcessFunc: processorFunc,
+		},
+	}
+	if rpkiEnabled && rpkiValidator != nil {
+		if glog.V(5) {
+			glog.Infof("starting RPKI validator manager")
+		}
+		err = rpkiValidator.Start(ctx)
+		if err != nil {
+			glog.Errorf("failed to start RPKI validator: %v", err)
+			os.Exit(1)
+		}
+		if glog.V(5) {
+			glog.Infof("RPKI validator manager started")
+		}
+	}
 	brokers := strings.Split(kafkaAddr, ",")
 	for _, broker := range brokers {
 		_, kPort, err := net.SplitHostPort(broker)
@@ -189,6 +253,14 @@ func main() {
 		select {
 		case err := <-errCh:
 			glog.Errorf("Error from topic processor: %v", err)
+		case err := <-statsSrvErrCh:
+			if err != nil {
+				glog.Errorf("stats server stopped with error: %v", err)
+			} else {
+				glog.Info("stats server stopped")
+			}
+			cancelCtx()
+			done = true
 		case <-ctx.Done():
 			done = true
 		}
@@ -196,6 +268,11 @@ func main() {
 	// Graceful shutdown: stop Kafka first, then let processors exit through context cancellation.
 	glog.Info("Shutdown signal received, stopping Kafka consumer...")
 	consumer.Stop()
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelShutdown()
+	if err := statsSrv.Shutdown(shutdownCtx); err != nil {
+		glog.Errorf("failed to stop stats server: %v", err)
+	}
 	glog.Info("Kafka consumer stopped, stopping route validator...")
 	glog.Info("Shutting down gobmp_route_validator...")
 }
@@ -211,6 +288,31 @@ func routeTimestamp(raw string, fallback time.Time) time.Time {
 	}
 
 	return ts.UTC()
+}
+
+func startStatsServer(ctx context.Context, statsSrv statsserver.StatsServer) (<-chan error, error) {
+	if statsSrv == nil {
+		return nil, fmt.Errorf("stats server is nil")
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- statsSrv.Start()
+	}()
+
+	timer := time.NewTimer(statsStartupCheckTimeout)
+	defer timer.Stop()
+
+	select {
+	case err := <-errCh:
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("stats server stopped during startup")
+	case <-timer.C:
+		return errCh, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func process(ctx context.Context, batchCh <-chan []kafka_consumer.Message, msgCh chan<- *kafka_consumer.ObservedKafkaMessage, errCh chan<- error) {

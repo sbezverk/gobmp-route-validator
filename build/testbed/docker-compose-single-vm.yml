@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Serguei Bezverkhi
 #
-# Single-VM lab profile: two logical Mongo shards, one replica-set member per shard.
-# Keeps mongos, config replica set, sharding, indexes, and collection setup intact; removes shard-local HA write amplification.
-name: gobmp-mongodb-connector-single-vm
+# Single-VM lab profile for XRd, bgpinjector, GoBMP, Kafka, and gobmp-route-validator.
+name: gobmp-route-validator-single-vm
 networks:
   gobmp-xrd-1:
     driver_opts:
@@ -11,14 +10,14 @@ networks:
     ipam:
       config:
         - subnet: 10.1.1.0/24
-    name: gobmp-mongodb-connector-single-vm_gobmp-xrd-1
+    name: gobmp-route-validator-single-vm_gobmp-xrd-1
   mgmt:
     driver_opts:
       com.docker.network.container_iface_prefix: xr-1
     ipam:
       config:
         - subnet: 172.30.0.0/24
-    name: gobmp-mongodb-connector-single-vm_mgmt
+    name: gobmp-route-validator-single-vm_mgmt
   xr-1-gi1-bgpinjector-gi0:
     driver_opts:
       com.docker.network.container_iface_prefix: xr-0
@@ -29,13 +28,6 @@ networks:
         - subnet: 10.2.1.0/24
         - subnet: 2001:db8:2:1::/64
     name: xr-1-gi1-bgpinjector-gi0-single-vm
-secrets:
-  mongo_password:
-    file: ./secrets/mongo_password
-  mongo_user:
-    file: ./secrets/mongo_user
-  openai_api_key:
-    file: ./secrets/openai_api_key
 services:
   bgpinjector:
     cap_add:
@@ -57,10 +49,10 @@ services:
     environment:
       HTTP_PROXY: ${HTTP_PROXY:-}
       HTTPS_PROXY: ${HTTPS_PROXY:-}
-      NO_PROXY: localhost,127.0.0.1,::1,10.0.0.0/8,10.1.1.0/24,10.2.1.0/24,172.16.0.0/12,172.30.0.0/24,192.168.0.0/16,*.local,xr-1,bgpinjector,gobmp,kafka-1,kafka-2,kafka-3,mongos,cfg1,cfg2,cfg3,shard1a,shard2a,${NO_PROXY:-},${no_proxy:-}
+      NO_PROXY: localhost,127.0.0.1,::1,10.0.0.0/8,10.1.1.0/24,10.2.1.0/24,172.16.0.0/12,172.30.0.0/24,192.168.0.0/16,*.local,xr-1,bgpinjector,gobmp,gobmp-route-validator,kafka-1,kafka-2,kafka-3,${NO_PROXY:-},${no_proxy:-}
       http_proxy: ${http_proxy:-}
       https_proxy: ${https_proxy:-}
-      no_proxy: localhost,127.0.0.1,::1,10.0.0.0/8,10.1.1.0/24,10.2.1.0/24,172.16.0.0/12,172.30.0.0/24,192.168.0.0/16,*.local,xr-1,bgpinjector,gobmp,kafka-1,kafka-2,kafka-3,mongos,cfg1,cfg2,cfg3,shard1a,shard2a,${NO_PROXY:-},${no_proxy:-}
+      no_proxy: localhost,127.0.0.1,::1,10.0.0.0/8,10.1.1.0/24,10.2.1.0/24,172.16.0.0/12,172.30.0.0/24,192.168.0.0/16,*.local,xr-1,bgpinjector,gobmp,gobmp-route-validator,kafka-1,kafka-2,kafka-3,${NO_PROXY:-},${no_proxy:-}
     expose:
       - ${BGPINJECTOR_API_PORT:-18080}
     hostname: bgpinjector
@@ -76,126 +68,6 @@ services:
       - ${BGPINJECTOR_API_PORT:-18080}:${BGPINJECTOR_API_PORT:-18080}
     pull_policy: always
     restart: "no"
-  cfg1:
-    container_name: cfg1
-    cpus: ${MONGO_CONFIG_CPUS:-0.50}
-    entrypoint:
-      - /bin/bash
-      - -lc
-      - set -euo pipefail; exec mongod --configsvr --dbpath /var/lib/mongo --bind_ip_all --port 27019 --replSet "${MONGO_CFG_RS_NAME:-cfgRS}" --wiredTigerCacheSizeGB "${MONGO_CONFIG_WT_CACHE_GB:-0.25}" --wiredTigerCollectionBlockCompressor "${MONGO_WT_COLLECTION_COMPRESSOR:-zstd}" --syncdelay "${MONGO_SYNCDELAY_SECONDS:-120}"
-    environment:
-      MONGO_CONFIG_WT_CACHE_GB: ${MONGO_CONFIG_WT_CACHE_GB:-0.25}
-      MONGO_SYNCDELAY_SECONDS: ${MONGO_SYNCDELAY_SECONDS:-120}
-      MONGO_WT_COLLECTION_COMPRESSOR: ${MONGO_WT_COLLECTION_COMPRESSOR:-zstd}
-    healthcheck:
-      interval: 60s
-      retries: 20
-      start_period: 20s
-      test:
-        - CMD
-        - mongosh
-        - --quiet
-        - --host
-        - localhost:27019
-        - --eval
-        - 'db.adminCommand({ ping: 1 }).ok'
-      timeout: 10s
-    hostname: cfg1
-    image: ${MONGO_IMAGE:-docker.io/mongo:8.0}
-    mem_limit: ${MONGO_CONFIG_MEM_LIMIT:-512m}
-    memswap_limit: ${MONGO_CONFIG_MEMSWAP_LIMIT:-512m}
-    networks:
-      gobmp-xrd-1:
-        ipv4_address: 10.1.1.31
-    pids_limit: 768
-    pull_policy: missing
-    restart: unless-stopped
-    user: "0:0"
-    volumes:
-      - source: cfg1-data
-        target: /var/lib/mongo
-        type: volume
-        volume: {}
-  cfg2:
-    container_name: cfg2
-    cpus: ${MONGO_CONFIG_CPUS:-0.50}
-    entrypoint:
-      - /bin/bash
-      - -lc
-      - set -euo pipefail; exec mongod --configsvr --dbpath /var/lib/mongo --bind_ip_all --port 27019 --replSet "${MONGO_CFG_RS_NAME:-cfgRS}" --wiredTigerCacheSizeGB "${MONGO_CONFIG_WT_CACHE_GB:-0.25}" --wiredTigerCollectionBlockCompressor "${MONGO_WT_COLLECTION_COMPRESSOR:-zstd}" --syncdelay "${MONGO_SYNCDELAY_SECONDS:-120}"
-    environment:
-      MONGO_CONFIG_WT_CACHE_GB: ${MONGO_CONFIG_WT_CACHE_GB:-0.25}
-      MONGO_SYNCDELAY_SECONDS: ${MONGO_SYNCDELAY_SECONDS:-120}
-      MONGO_WT_COLLECTION_COMPRESSOR: ${MONGO_WT_COLLECTION_COMPRESSOR:-zstd}
-    healthcheck:
-      interval: 60s
-      retries: 20
-      start_period: 20s
-      test:
-        - CMD
-        - mongosh
-        - --quiet
-        - --host
-        - localhost:27019
-        - --eval
-        - 'db.adminCommand({ ping: 1 }).ok'
-      timeout: 10s
-    hostname: cfg2
-    image: ${MONGO_IMAGE:-docker.io/mongo:8.0}
-    mem_limit: ${MONGO_CONFIG_MEM_LIMIT:-512m}
-    memswap_limit: ${MONGO_CONFIG_MEMSWAP_LIMIT:-512m}
-    networks:
-      gobmp-xrd-1:
-        ipv4_address: 10.1.1.32
-    pids_limit: 768
-    pull_policy: missing
-    restart: unless-stopped
-    user: "0:0"
-    volumes:
-      - source: cfg2-data
-        target: /var/lib/mongo
-        type: volume
-        volume: {}
-  cfg3:
-    container_name: cfg3
-    cpus: ${MONGO_CONFIG_CPUS:-0.50}
-    entrypoint:
-      - /bin/bash
-      - -lc
-      - set -euo pipefail; exec mongod --configsvr --dbpath /var/lib/mongo --bind_ip_all --port 27019 --replSet "${MONGO_CFG_RS_NAME:-cfgRS}" --wiredTigerCacheSizeGB "${MONGO_CONFIG_WT_CACHE_GB:-0.25}" --wiredTigerCollectionBlockCompressor "${MONGO_WT_COLLECTION_COMPRESSOR:-zstd}" --syncdelay "${MONGO_SYNCDELAY_SECONDS:-120}"
-    environment:
-      MONGO_CONFIG_WT_CACHE_GB: ${MONGO_CONFIG_WT_CACHE_GB:-0.25}
-      MONGO_SYNCDELAY_SECONDS: ${MONGO_SYNCDELAY_SECONDS:-120}
-      MONGO_WT_COLLECTION_COMPRESSOR: ${MONGO_WT_COLLECTION_COMPRESSOR:-zstd}
-    healthcheck:
-      interval: 60s
-      retries: 20
-      start_period: 20s
-      test:
-        - CMD
-        - mongosh
-        - --quiet
-        - --host
-        - localhost:27019
-        - --eval
-        - 'db.adminCommand({ ping: 1 }).ok'
-      timeout: 10s
-    hostname: cfg3
-    image: ${MONGO_IMAGE:-docker.io/mongo:8.0}
-    mem_limit: ${MONGO_CONFIG_MEM_LIMIT:-512m}
-    memswap_limit: ${MONGO_CONFIG_MEMSWAP_LIMIT:-512m}
-    networks:
-      gobmp-xrd-1:
-        ipv4_address: 10.1.1.33
-    pids_limit: 768
-    pull_policy: missing
-    restart: unless-stopped
-    user: "0:0"
-    volumes:
-      - source: cfg3-data
-        target: /var/lib/mongo
-        type: volume
-        volume: {}
   gobmp:
     cap_add:
       - NET_ADMIN
@@ -210,6 +82,7 @@ services:
       - --source-port=5000
       - --split-af=true
       - --kafka-server=kafka-1:9091,kafka-2:9092,kafka-3:9093
+      - --v=9
     expose:
       - 5000
     hostname: gobmp
@@ -222,56 +95,37 @@ services:
     pids_limit: 512
     pull_policy: always
     restart: on-failure
-  gobmp-mongodb-connector:
+  gobmp-route-validator:
     command:
-      - -web-ui-only=false
-      - -enable-ui=true
-      - -ui-port=8080
       - -kafka=kafka-1:9091,kafka-2:9092,kafka-3:9093
-      - -mongodb=mongos:27017
-      - -db-name=${MONGO_DB_NAME:-gobmp_history}
-      - -db-auth-source=admin
-      - -db-user-file=/run/secrets/mongo_user
-      - -db-password-file=/run/secrets/mongo_password
-    container_name: gobmp-mongodb-connector
-    cpus: ${CONNECTOR_CPUS:-1.50}
+      - -stats=:8099
+      - -v=5
+    container_name: gobmp-route-validator
+    cpus: ${VALIDATOR_CPUS:-1.00}
     depends_on:
       kafka-init:
         condition: service_completed_successfully
         required: true
-      mongo-sharded-init:
-        condition: service_completed_successfully
-        required: true
     environment:
-      OPENAI_API_KEY_FILE: /run/secrets/openai_api_key
       HTTP_PROXY: ${HTTP_PROXY:-}
       HTTPS_PROXY: ${HTTPS_PROXY:-}
-      NO_PROXY: localhost,127.0.0.1,::1,10.0.0.0/8,10.1.1.0/24,10.2.1.0/24,172.16.0.0/12,192.168.0.0/16,*.local,xr-1,bgpinjector,gobmp,kafka-1,kafka-2,kafka-3,mongos,cfg1,cfg2,cfg3,shard1a,shard2a,${NO_PROXY:-},${no_proxy:-}
+      NO_PROXY: localhost,127.0.0.1,::1,10.0.0.0/8,10.1.1.0/24,10.2.1.0/24,172.16.0.0/12,192.168.0.0/16,*.local,xr-1,bgpinjector,gobmp,gobmp-route-validator,kafka-1,kafka-2,kafka-3,${NO_PROXY:-},${no_proxy:-}
       http_proxy: ${http_proxy:-}
       https_proxy: ${https_proxy:-}
-      no_proxy: localhost,127.0.0.1,::1,10.0.0.0/8,10.1.1.0/24,10.2.1.0/24,172.16.0.0/12,192.168.0.0/16,*.local,xr-1,bgpinjector,gobmp,kafka-1,kafka-2,kafka-3,mongos,cfg1,cfg2,cfg3,shard1a,shard2a,${NO_PROXY:-},${no_proxy:-}
-      TEST_HALF_LIFE_SECONDS: "5"
-      TEST_MAX_HISTORY_ENTRIES: "5"
+      no_proxy: localhost,127.0.0.1,::1,10.0.0.0/8,10.1.1.0/24,10.2.1.0/24,172.16.0.0/12,192.168.0.0/16,*.local,xr-1,bgpinjector,gobmp,gobmp-route-validator,kafka-1,kafka-2,kafka-3,${NO_PROXY:-},${no_proxy:-}
     expose:
-      - 8080
-    hostname: gobmp-mongodb-connector
-    image: ${CONNECTOR_IMAGE:-docker.io/sbezverk/gobmp-mongodb-connector:latest}
-    mem_limit: ${CONNECTOR_MEM_LIMIT:-4g}
-    memswap_limit: ${CONNECTOR_MEMSWAP_LIMIT:-4g}
+      - 8099
+    hostname: gobmp-route-validator
+    image: ${VALIDATOR_IMAGE:-docker.io/sbezverk/gobmp-route-validator:testbed}
+    mem_limit: ${VALIDATOR_MEM_LIMIT:-1g}
+    memswap_limit: ${VALIDATOR_MEMSWAP_LIMIT:-1g}
     networks:
       gobmp-xrd-1:
         ipv4_address: 10.1.1.24
-    pids_limit: 1024
+    pids_limit: 512
     ports:
-      - mode: ingress
-        protocol: tcp
-        published: "8088"
-        target: 8080
+      - ${VALIDATOR_STATS_PORT:-18081}:8099
     pull_policy: always
-    secrets:
-      - mongo_password
-      - mongo_user
-      - openai_api_key
 
   kafka-1:
     container_name: kafka-1
@@ -463,203 +317,6 @@ services:
         source: ./kafka-create-topics.sh
         target: /scripts/kafka-create-topics.sh
         type: bind
-  mongo-rs-init:
-    cpus: ${INIT_CPUS:-0.50}
-    depends_on:
-      cfg1:
-        condition: service_healthy
-        required: true
-      cfg2:
-        condition: service_healthy
-        required: true
-      cfg3:
-        condition: service_healthy
-        required: true
-      shard1a:
-        condition: service_healthy
-        required: true
-      shard2a:
-        condition: service_healthy
-        required: true
-    entrypoint:
-      - /bin/bash
-      - /scripts/mongo-init-sharded-rs.sh
-    environment:
-      MONGO_CFG_RS_NAME: ${MONGO_CFG_RS_NAME:-cfgRS}
-      MONGO_SHARD1_RS_NAME: ${MONGO_SHARD1_RS_NAME:-rs0}
-      MONGO_SHARD2_RS_NAME: ${MONGO_SHARD2_RS_NAME:-rs1}
-    image: ${MONGO_IMAGE:-docker.io/mongo:8.0}
-    mem_limit: ${INIT_MEM_LIMIT:-512m}
-    memswap_limit: ${INIT_MEMSWAP_LIMIT:-512m}
-    networks:
-      gobmp-xrd-1:
-        ipv4_address: 10.1.1.21
-    pids_limit: 512
-    pull_policy: missing
-    volumes:
-      - bind:
-          create_host_path: false
-        read_only: true
-        source: ./mongo-init-sharded-rs-single.sh
-        target: /scripts/mongo-init-sharded-rs.sh
-        type: bind
-  mongo-sharded-init:
-    cpus: ${INIT_CPUS:-0.50}
-    depends_on:
-      mongos:
-        condition: service_healthy
-        required: true
-    entrypoint:
-      - /bin/bash
-      - /scripts/mongo-init-sharded-cluster.sh
-    environment:
-      MONGO_DB_NAME: ${MONGO_DB_NAME:-gobmp_history}
-      MONGO_PASS_FILE: /run/secrets/mongo_password
-      MONGO_SHARD1_RS_NAME: ${MONGO_SHARD1_RS_NAME:-rs0}
-      MONGO_SHARD2_RS_NAME: ${MONGO_SHARD2_RS_NAME:-rs1}
-      MONGO_USER_FILE: /run/secrets/mongo_user
-    image: ${MONGO_IMAGE:-docker.io/mongo:8.0}
-    mem_limit: ${INIT_MEM_LIMIT:-512m}
-    memswap_limit: ${INIT_MEMSWAP_LIMIT:-512m}
-    networks:
-      gobmp-xrd-1:
-        ipv4_address: 10.1.1.22
-    pids_limit: 512
-    pull_policy: missing
-    secrets:
-      - mongo_password
-      - mongo_user
-    volumes:
-      - bind:
-          create_host_path: false
-        read_only: true
-        source: ./mongo-init-sharded-cluster-single.sh
-        target: /scripts/mongo-init-sharded-cluster.sh
-        type: bind
-  mongos:
-    container_name: mongos
-    cpus: ${MONGOS_CPUS:-0.75}
-    depends_on:
-      mongo-rs-init:
-        condition: service_completed_successfully
-        required: true
-    entrypoint:
-      - /bin/bash
-      - -lc
-      - set -euo pipefail; exec mongos --configdb "${MONGO_CFG_RS_NAME:-cfgRS}/cfg1:27019,cfg2:27019,cfg3:27019" --bind_ip_all --port 27017
-    healthcheck:
-      interval: 60s
-      retries: 30
-      start_period: 20s
-      test:
-        - CMD
-        - mongosh
-        - --quiet
-        - --host
-        - localhost:27017
-        - --eval
-        - 'db.adminCommand({ ping: 1 }).ok'
-      timeout: 10s
-    hostname: mongos
-    image: ${MONGO_IMAGE:-docker.io/mongo:8.0}
-    mem_limit: ${MONGOS_MEM_LIMIT:-512m}
-    memswap_limit: ${MONGOS_MEMSWAP_LIMIT:-512m}
-    networks:
-      gobmp-xrd-1:
-        ipv4_address: 10.1.1.60
-    pids_limit: 512
-    ports:
-      - mode: ingress
-        protocol: tcp
-        published: "27018"
-        target: 27017
-    pull_policy: missing
-    restart: unless-stopped
-    user: "0:0"
-  shard1a:
-    container_name: shard1a
-    cpus: ${MONGO_SHARD_CPUS:-1.00}
-    entrypoint:
-      - /bin/bash
-      - -lc
-      - set -euo pipefail; exec mongod --shardsvr --dbpath /var/lib/mongo --bind_ip_all --port 27017 --replSet "${MONGO_SHARD1_RS_NAME:-rs0}" --wiredTigerCacheSizeGB "${MONGO_SHARD_WT_CACHE_GB:-0.35}" --wiredTigerCollectionBlockCompressor "${MONGO_WT_COLLECTION_COMPRESSOR:-zstd}" --syncdelay "${MONGO_SYNCDELAY_SECONDS:-120}"
-    environment:
-      MONGO_SHARD_WT_CACHE_GB: ${MONGO_SHARD_WT_CACHE_GB:-0.35}
-      MONGO_SYNCDELAY_SECONDS: ${MONGO_SYNCDELAY_SECONDS:-120}
-      MONGO_WT_COLLECTION_COMPRESSOR: ${MONGO_WT_COLLECTION_COMPRESSOR:-zstd}
-    healthcheck:
-      interval: 60s
-      retries: 20
-      start_period: 20s
-      test:
-        - CMD
-        - mongosh
-        - --quiet
-        - --host
-        - localhost:27017
-        - --eval
-        - 'db.adminCommand({ ping: 1 }).ok'
-      timeout: 10s
-    hostname: shard1a
-    image: ${MONGO_IMAGE:-docker.io/mongo:8.0}
-    mem_limit: ${MONGO_SHARD_MEM_LIMIT:-1g}
-    memswap_limit: ${MONGO_SHARD_MEMSWAP_LIMIT:-1g}
-    networks:
-      gobmp-xrd-1:
-        ipv4_address: 10.1.1.41
-    pids_limit: 768
-    pull_policy: missing
-    restart: unless-stopped
-    user: "0:0"
-    volumes:
-      - source: shard1a-data
-        target: /var/lib/mongo
-        type: volume
-        volume: {}
-
-
-  shard2a:
-    container_name: shard2a
-    cpus: ${MONGO_SHARD_CPUS:-1.00}
-    entrypoint:
-      - /bin/bash
-      - -lc
-      - set -euo pipefail; exec mongod --shardsvr --dbpath /var/lib/mongo --bind_ip_all --port 27017 --replSet "${MONGO_SHARD2_RS_NAME:-rs1}" --wiredTigerCacheSizeGB "${MONGO_SHARD_WT_CACHE_GB:-0.35}" --wiredTigerCollectionBlockCompressor "${MONGO_WT_COLLECTION_COMPRESSOR:-zstd}" --syncdelay "${MONGO_SYNCDELAY_SECONDS:-120}"
-    environment:
-      MONGO_SHARD_WT_CACHE_GB: ${MONGO_SHARD_WT_CACHE_GB:-0.35}
-      MONGO_SYNCDELAY_SECONDS: ${MONGO_SYNCDELAY_SECONDS:-120}
-      MONGO_WT_COLLECTION_COMPRESSOR: ${MONGO_WT_COLLECTION_COMPRESSOR:-zstd}
-    healthcheck:
-      interval: 60s
-      retries: 20
-      start_period: 20s
-      test:
-        - CMD
-        - mongosh
-        - --quiet
-        - --host
-        - localhost:27017
-        - --eval
-        - 'db.adminCommand({ ping: 1 }).ok'
-      timeout: 10s
-    hostname: shard2a
-    image: ${MONGO_IMAGE:-docker.io/mongo:8.0}
-    mem_limit: ${MONGO_SHARD_MEM_LIMIT:-1g}
-    memswap_limit: ${MONGO_SHARD_MEMSWAP_LIMIT:-1g}
-    networks:
-      gobmp-xrd-1:
-        ipv4_address: 10.1.1.51
-    pids_limit: 768
-    pull_policy: missing
-    restart: unless-stopped
-    user: "0:0"
-    volumes:
-      - source: shard2a-data
-        target: /var/lib/mongo
-        type: volume
-        volume: {}
-
-
   xr-1:
     cap_add:
       - CHOWN
@@ -787,16 +444,6 @@ services:
     pull_policy: missing
     restart: always
 volumes:
-  cfg1-data:
-    name: gobmp-history-single-vm-cfg1-data
-  cfg2-data:
-    name: gobmp-history-single-vm-cfg2-data
-  cfg3-data:
-    name: gobmp-history-single-vm-cfg3-data
-  shard1a-data:
-    name: gobmp-history-single-vm-shard1a-data
-  shard2a-data:
-    name: gobmp-history-single-vm-shard2a-data
   xr-1:
     name: xr-1-single-vm
 x-bgpinjector-rate-500-entrypoint:
@@ -819,36 +466,16 @@ x-kafka-io-optimized-env:
   KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: ${KAFKA_INTERNAL_TOPIC_REPLICATION_FACTOR:-1}
   KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: ${KAFKA_TRANSACTION_STATE_LOG_MIN_ISR:-1}
   KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: ${KAFKA_INTERNAL_TOPIC_REPLICATION_FACTOR:-1}
-x-mongo-config-entrypoint:
-  - /bin/bash
-  - -lc
-  - set -euo pipefail; exec mongod --configsvr --dbpath /var/lib/mongo --bind_ip_all --port 27019 --replSet "${MONGO_CFG_RS_NAME:-cfgRS}" --wiredTigerCacheSizeGB "${MONGO_CONFIG_WT_CACHE_GB:-0.25}" --wiredTigerCollectionBlockCompressor "${MONGO_WT_COLLECTION_COMPRESSOR:-zstd}" --syncdelay "${MONGO_SYNCDELAY_SECONDS:-120}"
-x-mongo-config-optimized-env:
-  MONGO_CONFIG_WT_CACHE_GB: ${MONGO_CONFIG_WT_CACHE_GB:-0.25}
-  MONGO_SYNCDELAY_SECONDS: ${MONGO_SYNCDELAY_SECONDS:-120}
-  MONGO_WT_COLLECTION_COMPRESSOR: ${MONGO_WT_COLLECTION_COMPRESSOR:-zstd}
-x-mongo-shard-optimized-env:
-  MONGO_SHARD_WT_CACHE_GB: ${MONGO_SHARD_WT_CACHE_GB:-0.35}
-  MONGO_SYNCDELAY_SECONDS: ${MONGO_SYNCDELAY_SECONDS:-120}
-  MONGO_WT_COLLECTION_COMPRESSOR: ${MONGO_WT_COLLECTION_COMPRESSOR:-zstd}
-x-mongo-shard1-entrypoint:
-  - /bin/bash
-  - -lc
-  - set -euo pipefail; exec mongod --shardsvr --dbpath /var/lib/mongo --bind_ip_all --port 27017 --replSet "${MONGO_SHARD1_RS_NAME:-rs0}" --wiredTigerCacheSizeGB "${MONGO_SHARD_WT_CACHE_GB:-0.35}" --wiredTigerCollectionBlockCompressor "${MONGO_WT_COLLECTION_COMPRESSOR:-zstd}" --syncdelay "${MONGO_SYNCDELAY_SECONDS:-120}"
-x-mongo-shard2-entrypoint:
-  - /bin/bash
-  - -lc
-  - set -euo pipefail; exec mongod --shardsvr --dbpath /var/lib/mongo --bind_ip_all --port 27017 --replSet "${MONGO_SHARD2_RS_NAME:-rs1}" --wiredTigerCacheSizeGB "${MONGO_SHARD_WT_CACHE_GB:-0.35}" --wiredTigerCollectionBlockCompressor "${MONGO_WT_COLLECTION_COMPRESSOR:-zstd}" --syncdelay "${MONGO_SYNCDELAY_SECONDS:-120}"
 x-runtime-bgpinjector:
   cpus: ${BGPINJECTOR_CPUS:-0.75}
   mem_limit: ${BGPINJECTOR_MEM_LIMIT:-512m}
   memswap_limit: ${BGPINJECTOR_MEMSWAP_LIMIT:-512m}
   pids_limit: 512
-x-runtime-connector:
-  cpus: ${CONNECTOR_CPUS:-1.50}
-  mem_limit: ${CONNECTOR_MEM_LIMIT:-768m}
-  memswap_limit: ${CONNECTOR_MEMSWAP_LIMIT:-768m}
-  pids_limit: 1024
+x-runtime-validator:
+  cpus: ${VALIDATOR_CPUS:-1.00}
+  mem_limit: ${VALIDATOR_MEM_LIMIT:-1g}
+  memswap_limit: ${VALIDATOR_MEMSWAP_LIMIT:-1g}
+  pids_limit: 512
 x-runtime-gobmp:
   cpus: ${GOBMP_CPUS:-1.00}
   mem_limit: ${GOBMP_MEM_LIMIT:-512m}
@@ -864,21 +491,6 @@ x-runtime-kafka:
   mem_limit: ${KAFKA_MEM_LIMIT:-768m}
   memswap_limit: ${KAFKA_MEMSWAP_LIMIT:-768m}
   pids_limit: 1024
-x-runtime-mongo-config:
-  cpus: ${MONGO_CONFIG_CPUS:-0.50}
-  mem_limit: ${MONGO_CONFIG_MEM_LIMIT:-512m}
-  memswap_limit: ${MONGO_CONFIG_MEMSWAP_LIMIT:-512m}
-  pids_limit: 768
-x-runtime-mongo-shard:
-  cpus: ${MONGO_SHARD_CPUS:-1.00}
-  mem_limit: ${MONGO_SHARD_MEM_LIMIT:-1g}
-  memswap_limit: ${MONGO_SHARD_MEMSWAP_LIMIT:-1g}
-  pids_limit: 768
-x-runtime-mongos:
-  cpus: ${MONGOS_CPUS:-0.75}
-  mem_limit: ${MONGOS_MEM_LIMIT:-512m}
-  memswap_limit: ${MONGOS_MEMSWAP_LIMIT:-512m}
-  pids_limit: 512
 x-runtime-xrd:
   cpus: ${XRD_CPUS:-2.00}
   mem_limit: ${XRD_MEM_LIMIT:-3g}

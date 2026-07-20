@@ -3,9 +3,10 @@ module github.com/sbezverk/gobmp-route-validator
 go 1.25.9
 
 require (
+	github.com/gaissmai/bart v0.28.1
 	github.com/golang/glog v1.2.5
 	github.com/sbezverk/gobmp v1.1.1-0.20260714203023-8872d29f4324
-	github.com/sbezverk/tools v0.0.0-20260715093806-b605da20f62f
+	github.com/sbezverk/tools v0.0.0-20260720152906-3cbc3cf937a4
 )
 
 require (

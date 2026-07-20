@@ -5,6 +5,8 @@ github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/eapache/go-resiliency v1.7.0 h1:n3NRTnBn5N0Cbi/IeOHuQn9s2UwVUH7Ga0ZWcP+9JTA=
 github.com/eapache/go-resiliency v1.7.0/go.mod h1:5yPzW0MIvSe0JDsv0v+DvcjEv2FyD6iZYSs1ZI+iQho=
+github.com/gaissmai/bart v0.28.1 h1:1YhWqAcQaFklvhRd8x0FHA9qUCmArfqEwaORVkV2s6k=
+github.com/gaissmai/bart v0.28.1/go.mod h1:GREWQfTLRWz/c5FTOsIw+KkscuFkIV5t8Rp7Nd1Td5c=
 github.com/go-test/deep v1.1.1 h1:0r/53hagsehfO4bzD2Pgr/+RgHqhmf+k1Bpse2cTu1U=
 github.com/go-test/deep v1.1.1/go.mod h1:5C2ZWiW0ErCdrYzpqxLbTX7MG14M9iiw8DgHncVwcsE=
 github.com/golang/glog v1.2.5 h1:DrW6hGnjIhtvhOIiAKT6Psh/Kd/ldepEa81DKeiRJ5I=
@@ -40,6 +42,14 @@ github.com/sbezverk/gobmp v1.1.1-0.20260714203023-8872d29f4324 h1:IhxrlgUUp8LddZ
 github.com/sbezverk/gobmp v1.1.1-0.20260714203023-8872d29f4324/go.mod h1:FlrQsQM2maKxrrLIS+hJXwELfSuZ/5sAPWGWY2sFLhg=
 github.com/sbezverk/tools v0.0.0-20260715093806-b605da20f62f h1:08MxoGk1lkz4+/OY/TfrJ+jgh1y4bhOPgopAe8vw8js=
 github.com/sbezverk/tools v0.0.0-20260715093806-b605da20f62f/go.mod h1:GMofMoxZWdFP+rUiId+MN//0iiUDLFYvT9k2y9LqWbY=
+github.com/sbezverk/tools v0.0.0-20260720111040-8fab73c7d583 h1:zlYxfvkGM07Xfwm36Te8YshHwuCgqk+wd/g+QFTz8tg=
+github.com/sbezverk/tools v0.0.0-20260720111040-8fab73c7d583/go.mod h1:GMofMoxZWdFP+rUiId+MN//0iiUDLFYvT9k2y9LqWbY=
+github.com/sbezverk/tools v0.0.0-20260720113655-bf3a66ea02ea h1:JJcCBuO6rKuBkT/W4UFk8Ol7jlbHagkE1E31nu/mMSw=
+github.com/sbezverk/tools v0.0.0-20260720113655-bf3a66ea02ea/go.mod h1:GMofMoxZWdFP+rUiId+MN//0iiUDLFYvT9k2y9LqWbY=
+github.com/sbezverk/tools v0.0.0-20260720144039-59812af022d7 h1:IOjJ5kjg6VRRV3M+C2ACa3EM7uHlFjII0TL4is2Aevw=
+github.com/sbezverk/tools v0.0.0-20260720144039-59812af022d7/go.mod h1:GMofMoxZWdFP+rUiId+MN//0iiUDLFYvT9k2y9LqWbY=
+github.com/sbezverk/tools v0.0.0-20260720152906-3cbc3cf937a4 h1:zLC1KO9Bs1LtoCJvcGEhpbosnwH8/OX+9emdNNrk7kM=
+github.com/sbezverk/tools v0.0.0-20260720152906-3cbc3cf937a4/go.mod h1:GMofMoxZWdFP+rUiId+MN//0iiUDLFYvT9k2y9LqWbY=
 github.com/stretchr/objx v0.1.0/go.mod h1:HFkY916IF+rwdDfMAkV7OtwuqBVzrE8GR6GFx+wExME=
 github.com/stretchr/objx v0.4.0/go.mod h1:YvHI0jy2hoMjB+UWwv71VJQ9isScKT/TqJzVSSt89Yw=
 github.com/stretchr/objx v0.5.0/go.mod h1:Yh+to48EsGEfYuaHDzXPcE3xhTkx73EhmCGUpEOglKo=
