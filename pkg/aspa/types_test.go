@@ -1,6 +1,7 @@
 package aspa
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -42,6 +43,147 @@ func TestDecodeValidASPAsBuildsUnionStore(t *testing.T) {
 	}
 	if _, ok := store.ProvidersByCustomer[65004][0]; !ok {
 		t.Fatal("customer 65004 missing AS0 provider marker")
+	}
+}
+
+func TestDecodeNormalizesASZeroAfterUnion(t *testing.T) {
+	tests := []struct {
+		name                       string
+		records                    []ASPA
+		wantProviders              []uint32
+		wantAS0                    bool
+		wantAuthorization          AuthorizationState
+		wantProviderAuthorizations int
+		wantAS0Records             int
+	}{
+		{
+			name: "AS0 before nonzero providers",
+			records: []ASPA{
+				{Customer: "AS65010", Providers: []string{"AS0"}, TA: "test"},
+				{Customer: "AS65010", Providers: []string{"AS65020", "AS65021"}, TA: "test"},
+			},
+			wantProviders:              []uint32{65020, 65021},
+			wantAuthorization:          Authorized,
+			wantProviderAuthorizations: 2,
+		},
+		{
+			name: "AS0 after nonzero providers",
+			records: []ASPA{
+				{Customer: "AS65010", Providers: []string{"AS65020", "AS65021"}, TA: "test"},
+				{Customer: "AS65010", Providers: []string{"AS0"}, TA: "test"},
+			},
+			wantProviders:              []uint32{65020, 65021},
+			wantAuthorization:          Authorized,
+			wantProviderAuthorizations: 2,
+		},
+		{
+			name: "duplicate AS0-only records",
+			records: []ASPA{
+				{Customer: "AS65010", Providers: []string{"AS0"}, TA: "test"},
+				{Customer: "AS65010", Providers: []string{"AS0"}, TA: "test"},
+			},
+			wantProviders:              []uint32{0},
+			wantAS0:                    true,
+			wantAuthorization:          NotProviderPlus,
+			wantProviderAuthorizations: 1,
+			wantAS0Records:             1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			now := time.Now().UTC().Truncate(time.Second)
+			payload, err := json.Marshal(ASPATable{
+				Metadata: Metadata{
+					Generated:     now.Unix(),
+					GeneratedTime: now.Format(time.RFC3339),
+				},
+				ASPAs: tt.records,
+			})
+			if err != nil {
+				t.Fatalf("failed to marshal ASPA table: %v", err)
+			}
+
+			v := &Validator{}
+			store, meta, err := v.Decode(context.Background(), bytes.NewReader(payload))
+			if err != nil {
+				t.Fatalf("Decode() error=%v", err)
+			}
+			if err := v.Check(context.Background(), store); err != nil {
+				t.Fatalf("Check() error=%v", err)
+			}
+
+			if meta.EntriesCount != len(tt.records) {
+				t.Fatalf("metadata entries=%d, want %d raw ASPA records", meta.EntriesCount, len(tt.records))
+			}
+			if store.EntriesCount != 1 {
+				t.Fatalf("store entries=%d, want 1 unique customer", store.EntriesCount)
+			}
+
+			providers := store.ProvidersByCustomer[65010]
+			if len(providers) != len(tt.wantProviders) {
+				t.Fatalf("providers=%v, want %v", providers, tt.wantProviders)
+			}
+			for _, provider := range tt.wantProviders {
+				if _, ok := providers[provider]; !ok {
+					t.Fatalf("providers=%v, missing AS%d", providers, provider)
+				}
+			}
+			_, hasAS0 := providers[0]
+			if hasAS0 != tt.wantAS0 {
+				t.Fatalf("AS0 present=%t, want %t; providers=%v", hasAS0, tt.wantAS0, providers)
+			}
+
+			authorization, err := v.Authorized(65010, 65020, store)
+			if err != nil {
+				t.Fatalf("Authorized() error=%v", err)
+			}
+			if authorization.State != tt.wantAuthorization {
+				t.Fatalf("Authorized()=%v, want %v", authorization.State, tt.wantAuthorization)
+			}
+			missingProvider, err := v.Authorized(65010, 65099, store)
+			if err != nil {
+				t.Fatalf("Authorized() for missing provider error=%v", err)
+			}
+			if missingProvider.State != NotProviderPlus {
+				t.Fatalf("Authorized() for missing provider=%v, want %v", missingProvider.State, NotProviderPlus)
+			}
+
+			if got := countProviderAuthorizations(store); got != tt.wantProviderAuthorizations {
+				t.Fatalf("provider authorizations=%d, want %d", got, tt.wantProviderAuthorizations)
+			}
+			if got := countAS0Records(store); got != tt.wantAS0Records {
+				t.Fatalf("AS0 records=%d, want %d", got, tt.wantAS0Records)
+			}
+			if got := v.aspaSnapshotRecordsTotal.Load(); got != int64(len(tt.records)) {
+				t.Fatalf("record counter=%d, want %d", got, len(tt.records))
+			}
+			if got := v.aspaSnapshotCustomersTotal.Load(); got != 1 {
+				t.Fatalf("customer counter=%d, want 1", got)
+			}
+			if got := v.aspaSnapshotProviderAuthorizationsTotal.Load(); got != int64(tt.wantProviderAuthorizations) {
+				t.Fatalf("provider authorization counter=%d, want %d", got, tt.wantProviderAuthorizations)
+			}
+			if got := v.aspaSnapshotAS0RecordsTotal.Load(); got != int64(tt.wantAS0Records) {
+				t.Fatalf("AS0 counter=%d, want %d", got, tt.wantAS0Records)
+			}
+		})
+	}
+}
+
+func TestCheckRejectsUnnormalizedASZeroStoreWithoutMutation(t *testing.T) {
+	store := &Store{
+		ProvidersByCustomer: map[uint32]providerSet{
+			65010: {0: {}, 65020: {}},
+		},
+		EntriesCount: 1,
+	}
+
+	if err := (&Validator{}).Check(context.Background(), store); err == nil {
+		t.Fatal("Check() succeeded, want AS0 mixed-provider invariant error")
+	}
+	if _, ok := store.ProvidersByCustomer[65010][0]; !ok {
+		t.Fatal("Check() mutated the store by removing AS0")
 	}
 }
 

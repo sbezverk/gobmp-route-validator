@@ -235,6 +235,11 @@ func (v *Validator) Decode(ctx context.Context, reader io.Reader) (*Store, snaps
 		}
 		store.ProvidersByCustomer[casn] = pset
 	}
+	for _, providers := range store.ProvidersByCustomer {
+		if len(providers) > 1 {
+			delete(providers, 0)
+		}
+	}
 	// Store's EntriesCount is a number of unique customer ASNs in the ProvidersByCustomer map
 	store.EntriesCount = len(store.ProvidersByCustomer)
 	providerAuthorizations := countProviderAuthorizations(store)
@@ -274,7 +279,7 @@ func (v *Validator) Check(ctx context.Context, store *Store) error {
 		}
 		for provider := range providers {
 			if provider == 0 && len(providers) > 1 {
-				return fmt.Errorf("aspa store has customer ASN %d with multiple providers, but one of them is ASN 0", customer)
+				return fmt.Errorf("aspa store has provider ASN 0 with multiple providers")
 			}
 			if provider == customer {
 				return fmt.Errorf("aspa store has customer ASN %d equal to provider ASN %d", customer, provider)
