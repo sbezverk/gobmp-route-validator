@@ -10,7 +10,9 @@ go_library(
     deps = [
         "//pkg/common_types",
         "//pkg/rpki",
+        "//pkg/aspa",
         "//pkg/validator",
+        "//pkg/snapshot",
         "@com_github_golang_glog//:glog",
         "@com_github_sbezverk_gobmp//pkg/bgp",
         "@com_github_sbezverk_gobmp//pkg/kafka",

@@ -99,6 +99,7 @@ services:
     command:
       - -kafka=kafka-1:9091,kafka-2:9092,kafka-3:9093
       - -stats=:8099
+      - "-aspa-url=${ASPA_URL:-https://rpki-validator.ripe.net/json?exclude=routeOrigins&exclude=routerKeys}"
       - -v=5
     container_name: gobmp-route-validator
     cpus: ${VALIDATOR_CPUS:-1.00}

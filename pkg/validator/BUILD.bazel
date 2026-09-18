@@ -8,5 +8,6 @@ go_library(
     deps = [
         "//pkg/common_types",
         "//pkg/rpki",
+        "//pkg/aspa",
     ],
 )

@@ -1,0 +1,38 @@
+{
+  "metadata": {
+    "generated": 1784592000,
+    "generatedTime": "2026-07-21T00:00:00Z"
+  },
+  "aspas": [
+    {
+      "customer": "AS65001",
+      "providers": ["AS65010"],
+      "ta": "test"
+    },
+    {
+      "customer": "AS65002",
+      "providers": ["AS65020"],
+      "ta": "test"
+    },
+    {
+      "customer": "AS65003",
+      "providers": ["AS65030", "AS65031", "AS65032"],
+      "ta": "test"
+    },
+    {
+      "customer": "AS65004",
+      "providers": ["AS0"],
+      "ta": "test"
+    },
+    {
+      "customer": "AS65005",
+      "providers": ["AS65050", "AS65051"],
+      "ta": "test"
+    },
+    {
+      "customer": "AS65005",
+      "providers": ["AS65052"],
+      "ta": "test"
+    }
+  ]
+}

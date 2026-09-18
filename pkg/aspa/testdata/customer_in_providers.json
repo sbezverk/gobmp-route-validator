@@ -1,0 +1,14 @@
+{
+  "metadata": {
+    "generated": 1784592300,
+    "generatedTime": "2026-07-21T00:05:00Z"
+  },
+  "aspas": [
+    {
+      "customer": "AS65008",
+      "afi": "ipv4",
+      "providers": ["AS65008", "AS65080"],
+      "ta": "test"
+    }
+  ]
+}

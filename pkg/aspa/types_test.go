@@ -1,0 +1,464 @@
+package aspa
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/sbezverk/gobmp-route-validator/pkg/snapshot"
+	"github.com/sbezverk/gobmp/pkg/bgp"
+)
+
+func TestDecodeValidASPAsBuildsUnionStore(t *testing.T) {
+	f, err := os.Open(fixturePath(t, "valid_aspas.json"))
+	if err != nil {
+		t.Fatalf("failed to open fixture: %v", err)
+	}
+	defer f.Close()
+
+	v := &Validator{}
+	store, meta, err := v.Decode(context.Background(), f)
+	if err != nil {
+		t.Fatalf("Decode() error=%v", err)
+	}
+
+	if meta.EntriesCount != 6 {
+		t.Fatalf("metadata entries=%d, want 6 raw ASPA records", meta.EntriesCount)
+	}
+	if store.EntriesCount != 5 {
+		t.Fatalf("store entries=%d, want 5 unique customers", store.EntriesCount)
+	}
+	if err := v.Check(context.Background(), store); err != nil {
+		t.Fatalf("Check() error=%v", err)
+	}
+
+	for _, provider := range []uint32{65050, 65051, 65052} {
+		if _, ok := store.ProvidersByCustomer[65005][provider]; !ok {
+			t.Fatalf("customer 65005 missing union provider %d", provider)
+		}
+	}
+	if _, ok := store.ProvidersByCustomer[65004][0]; !ok {
+		t.Fatal("customer 65004 missing AS0 provider marker")
+	}
+}
+
+func TestDecodeRejectsInvalidFixtures(t *testing.T) {
+	tests := []string{
+		"malformed_asn.json",
+		"empty_provider_list.json",
+		"customer_in_providers.json",
+		"provider_as0_mixed.json",
+	}
+
+	for _, name := range tests {
+		t.Run(name, func(t *testing.T) {
+			f, err := os.Open(fixturePath(t, name))
+			if err != nil {
+				t.Fatalf("failed to open fixture: %v", err)
+			}
+			defer f.Close()
+
+			if _, _, err := (&Validator{}).Decode(context.Background(), f); err == nil {
+				t.Fatal("Decode() succeeded, want semantic validation error")
+			}
+		})
+	}
+}
+
+func TestPrepareASPathCompressesOnlyConsecutivePrepends(t *testing.T) {
+	v := &Validator{}
+	got := v.prepareASPath([]uint32{65020, 65020, 65010, 65001, 65010, 65010, 65000})
+	want := []uint32{65000, 65010, 65001, 65010, 65020}
+
+	if !equalUint32s(got, want) {
+		t.Fatalf("prepareASPath()=%v, want %v", got, want)
+	}
+}
+
+func TestAuthorizedStates(t *testing.T) {
+	store := &Store{
+		ProvidersByCustomer: map[uint32]providerSet{
+			65000: {65010: {}},
+			65001: {0: {}},
+		},
+		EntriesCount: 2,
+	}
+	v := &Validator{}
+
+	tests := []struct {
+		name       string
+		customerAS uint32
+		providerAS uint32
+		want       AuthorizationState
+	}{
+		{
+			name:       "authorized provider",
+			customerAS: 65000,
+			providerAS: 65010,
+			want:       Authorized,
+		},
+		{
+			name:       "missing customer",
+			customerAS: 65099,
+			providerAS: 65010,
+			want:       NoAttestation,
+		},
+		{
+			name:       "present customer missing provider",
+			customerAS: 65000,
+			providerAS: 65020,
+			want:       NotProviderPlus,
+		},
+		{
+			name:       "AS0 ASPA denies nonzero provider",
+			customerAS: 65001,
+			providerAS: 65010,
+			want:       NotProviderPlus,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := v.Authorized(tt.customerAS, tt.providerAS, store)
+			if err != nil {
+				t.Fatalf("Authorized() error=%v", err)
+			}
+			if got.State != tt.want {
+				t.Fatalf("Authorized()=%v, want %v", got.State, tt.want)
+			}
+		})
+	}
+}
+
+func TestValidateRejectsUnsupportedASPathSegments(t *testing.T) {
+	got, err := (&Validator{}).Validate(&Route{
+		PeerASN: 65020,
+		ASPath:  []uint32{65020, 65010, 65000},
+		ASPathSegments: []bgp.ASPathSegment{
+			{Type: 1, ASNs: []uint32{65010, 65000}},
+		},
+	})
+	if err == nil {
+		t.Fatal("Validate() succeeded, want AS_SET error")
+	}
+	if got.State != InvalidState {
+		t.Fatalf("Validate() state=%s, want invalid", got.State)
+	}
+	if got.Reason != ValidationReasonUnsupportedASPathSegment {
+		t.Fatalf("Validate() reason=%q, want %q", got.Reason, ValidationReasonUnsupportedASPathSegment)
+	}
+}
+
+func TestValidateReportsUninitializedValidator(t *testing.T) {
+	got, err := (&Validator{}).Validate(&Route{
+		PeerASN: 65020,
+		ASPath:  []uint32{65020, 65010, 65000},
+	})
+	if err == nil {
+		t.Fatal("Validate() succeeded, want validator initialization error")
+	}
+	if got.State != UnknownState {
+		t.Fatalf("Validate() state=%s, want unknown", got.State)
+	}
+	if got.Reason != ValidationReasonValidatorNotInitialized {
+		t.Fatalf("Validate() reason=%q, want %q", got.Reason, ValidationReasonValidatorNotInitialized)
+	}
+}
+
+func TestValidateCustomerPeerStatesAndReasons(t *testing.T) {
+	tests := []struct {
+		name         string
+		records      []ASPA
+		wantState    ValidationState
+		wantReason   ValidationReason
+		wantInvalid  []ASPair
+		wantUnknown  []ASPair
+		wantUpstream ValidationState
+	}{
+		{
+			name: "valid upstream path",
+			records: []ASPA{
+				{Customer: "AS65000", Providers: []string{"AS65010"}, TA: "test"},
+				{Customer: "AS65010", Providers: []string{"AS65020"}, TA: "test"},
+			},
+			wantState:    ValidState,
+			wantReason:   ValidationReasonValid,
+			wantUpstream: ValidState,
+		},
+		{
+			name: "missing attestation is unknown",
+			records: []ASPA{
+				{Customer: "AS65000", Providers: []string{"AS65010"}, TA: "test"},
+			},
+			wantState:    UnknownState,
+			wantReason:   ValidationReasonNoAttestation,
+			wantUnknown:  []ASPair{{CustomerAS: 65010, ProviderAS: 65020}},
+			wantUpstream: UnknownState,
+		},
+		{
+			name: "negative attestation is invalid",
+			records: []ASPA{
+				{Customer: "AS65000", Providers: []string{"AS65010"}, TA: "test"},
+				{Customer: "AS65010", Providers: []string{"AS65099"}, TA: "test"},
+			},
+			wantState:    InvalidState,
+			wantReason:   ValidationReasonNotProviderPlus,
+			wantInvalid:  []ASPair{{CustomerAS: 65010, ProviderAS: 65020}},
+			wantUpstream: InvalidState,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := newFileBackedValidator(t, CustomerPeer, false, 0, tt.records)
+			got, err := v.Validate(&Route{
+				PeerASN: 65020,
+				ASPath:  []uint32{65020, 65010, 65000},
+			})
+			if err != nil {
+				t.Fatalf("Validate() error=%v", err)
+			}
+			assertValidationResult(t, got, tt.wantState, tt.wantReason, tt.wantInvalid, tt.wantUnknown)
+			if got.UpstreamState != tt.wantUpstream {
+				t.Fatalf("UpstreamState=%s, want %s", got.UpstreamState, tt.wantUpstream)
+			}
+		})
+	}
+}
+
+func TestValidateRouteServerRoleIsUnsupported(t *testing.T) {
+	v := newFileBackedValidator(t, RouteServerPeer, false, 0, []ASPA{
+		{Customer: "AS65000", Providers: []string{"AS65010"}, TA: "test"},
+		{Customer: "AS65010", Providers: []string{"AS65020"}, TA: "test"},
+	})
+
+	got, err := v.Validate(&Route{
+		PeerASN: 65020,
+		ASPath:  []uint32{65020, 65010, 65000},
+	})
+	if err != nil {
+		t.Fatalf("Validate() error=%v", err)
+	}
+	assertValidationResult(t, got, UnknownState, ValidationReasonRoleNotSupported, nil, nil)
+}
+
+func TestValidateUnknownRoleMixedResultRequiresRole(t *testing.T) {
+	v := newFileBackedValidator(t, UnknownPeer, false, 0, []ASPA{
+		{Customer: "AS65000", Providers: []string{"AS65010"}, TA: "test"},
+		{Customer: "AS65010", Providers: []string{"AS65000"}, TA: "test"},
+		{Customer: "AS65020", Providers: []string{"AS65010"}, TA: "test"},
+	})
+
+	got, err := v.Validate(&Route{
+		PeerASN: 65020,
+		ASPath:  []uint32{65020, 65010, 65000},
+	})
+	if err != nil {
+		t.Fatalf("Validate() error=%v", err)
+	}
+	assertValidationResult(t, got, UnknownState, ValidationReasonRoleRequired, []ASPair{{CustomerAS: 65010, ProviderAS: 65020}}, nil)
+	if got.UpstreamState != InvalidState {
+		t.Fatalf("UpstreamState=%s, want invalid", got.UpstreamState)
+	}
+	if got.DownstreamState != ValidState {
+		t.Fatalf("DownstreamState=%s, want valid", got.DownstreamState)
+	}
+}
+
+func TestValidateSyntheticSourceStripsLeftASN(t *testing.T) {
+	v := newFileBackedValidator(t, CustomerPeer, true, 50123, []ASPA{
+		{Customer: "AS65000", Providers: []string{"AS65010"}, TA: "test"},
+		{Customer: "AS65010", Providers: []string{"AS65020"}, TA: "test"},
+	})
+
+	got, err := v.Validate(&Route{
+		PeerASN: 50123,
+		ASPath:  []uint32{50123, 65020, 65010, 65000},
+	})
+	if err != nil {
+		t.Fatalf("Validate() error=%v", err)
+	}
+	assertValidationResult(t, got, ValidState, ValidationReasonValid, nil, nil)
+}
+
+func TestValidateMalformedPathReasons(t *testing.T) {
+	v := newFileBackedValidator(t, CustomerPeer, true, 50123, []ASPA{
+		{Customer: "AS65000", Providers: []string{"AS65010"}, TA: "test"},
+	})
+
+	tests := []struct {
+		name       string
+		route      *Route
+		wantReason ValidationReason
+	}{
+		{
+			name:       "empty path",
+			route:      &Route{PeerASN: 65010},
+			wantReason: ValidationReasonInvalidASPath,
+		},
+		{
+			name:       "synthetic AS missing",
+			route:      &Route{PeerASN: 65010, ASPath: []uint32{65010, 65000}},
+			wantReason: ValidationReasonSyntheticASMissing,
+		},
+		{
+			name:       "synthetic AS only",
+			route:      &Route{PeerASN: 50123, ASPath: []uint32{50123}},
+			wantReason: ValidationReasonSyntheticASOnlyPath,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := v.Validate(tt.route)
+			if err == nil {
+				t.Fatal("Validate() succeeded, want error")
+			}
+			if got.State != InvalidState {
+				t.Fatalf("Validate() state=%s, want invalid", got.State)
+			}
+			if got.Reason != tt.wantReason {
+				t.Fatalf("Validate() reason=%q, want %q", got.Reason, tt.wantReason)
+			}
+		})
+	}
+}
+
+func assertValidationResult(t *testing.T, got ValidationResult, wantState ValidationState, wantReason ValidationReason, wantInvalid, wantUnknown []ASPair) {
+	t.Helper()
+
+	if got.State != wantState {
+		t.Fatalf("Validate() state=%s, want %s", got.State, wantState)
+	}
+	if got.Reason != wantReason {
+		t.Fatalf("Validate() reason=%q, want %q", got.Reason, wantReason)
+	}
+	if !equalASPairs(got.InvalidPairs, wantInvalid) {
+		t.Fatalf("Validate() invalid pairs=%v, want %v", got.InvalidPairs, wantInvalid)
+	}
+	if !equalASPairs(got.UnknownPairs, wantUnknown) {
+		t.Fatalf("Validate() unknown pairs=%v, want %v", got.UnknownPairs, wantUnknown)
+	}
+	if got.SnapshotState != snapshot.SnapshotFresh {
+		t.Fatalf("Validate() snapshot state=%s, want fresh", got.SnapshotState)
+	}
+}
+
+func equalASPairs(a, b []ASPair) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+
+	return true
+}
+
+func equalUint32s(a, b []uint32) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+
+	return true
+}
+
+func newFileBackedValidator(t *testing.T, role PeerRole, synthetic bool, syntheticAS int, records []ASPA) *Validator {
+	t.Helper()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	v, err := NewValidator(ctx, &ValidatorConfig{
+		SnapshotConfig: snapshot.SourceConfig{
+			Name:              "aspa-test",
+			SourceType:        "file",
+			SourceFormat:      "json",
+			SourceFile:        writeASPAFile(t, records),
+			LoadRetryInterval: 10 * time.Millisecond,
+			RefreshInterval:   time.Hour,
+			StaleAfter:        time.Hour,
+			ExpireAfter:       24 * time.Hour,
+			RequireInitial:    true,
+		},
+		Role:           role,
+		IsSyntheticSrc: synthetic,
+		SyntheticAS:    syntheticAS,
+	}, nil)
+	if err != nil {
+		t.Fatalf("NewValidator() error=%v", err)
+	}
+	waitForSnapshot(t, v)
+
+	return v
+}
+
+func waitForSnapshot(t *testing.T, v *Validator) {
+	t.Helper()
+
+	deadline := time.After(2 * time.Second)
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		snap, state := v.snapshotMgr.Current()
+		if snap != nil && snap.Store != nil && state != snapshot.SnapshotUnavailable {
+			return
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("snapshot was not loaded, last state=%s", state)
+		case <-ticker.C:
+		}
+	}
+}
+
+func writeASPAFile(t *testing.T, records []ASPA) string {
+	t.Helper()
+
+	now := time.Now().UTC()
+	payload, err := json.MarshalIndent(ASPATable{
+		Metadata: Metadata{
+			Generated:     now.Unix(),
+			GeneratedTime: now.Format(time.RFC3339),
+		},
+		ASPAs: records,
+	}, "", "  ")
+	if err != nil {
+		t.Fatalf("failed to marshal ASPA fixture: %v", err)
+	}
+
+	path := filepath.Join(t.TempDir(), "aspas.json")
+	if err := os.WriteFile(path, payload, 0644); err != nil {
+		t.Fatalf("failed to write ASPA fixture: %v", err)
+	}
+
+	return path
+}
+
+func fixturePath(t *testing.T, name string) string {
+	t.Helper()
+
+	candidates := []string{
+		filepath.Join("testdata", name),
+		filepath.Join("pkg", "aspa", "testdata", name),
+	}
+	for _, candidate := range candidates {
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate
+		}
+	}
+
+	t.Fatalf("fixture %q not found in candidates %v", name, candidates)
+	return ""
+}

@@ -14,8 +14,10 @@ import (
 	"github.com/sbezverk/tools"
 	statsserver "github.com/sbezverk/tools/stats_server"
 
+	"github.com/sbezverk/gobmp-route-validator/pkg/aspa"
 	commontypes "github.com/sbezverk/gobmp-route-validator/pkg/common_types"
 	"github.com/sbezverk/gobmp-route-validator/pkg/rpki"
+	"github.com/sbezverk/gobmp-route-validator/pkg/snapshot"
 	"github.com/sbezverk/gobmp-route-validator/pkg/validator"
 	gobmptopics "github.com/sbezverk/gobmp/pkg/kafka"
 	gobmpmessage "github.com/sbezverk/gobmp/pkg/message"
@@ -23,9 +25,13 @@ import (
 )
 
 var (
-	kafkaAddr    string
-	rpkiEnabled  bool
-	statsSrvAddr string
+	kafkaAddr      string
+	rpkiEnabled    bool
+	aspaEnabled    bool
+	aspaURL        string
+	statsSrvAddr   string
+	syntheticAS    int
+	isSyntheticSrc bool
 )
 
 const statsStartupCheckTimeout = 250 * time.Millisecond
@@ -33,7 +39,11 @@ const statsStartupCheckTimeout = 250 * time.Millisecond
 func init() {
 	flag.StringVar(&kafkaAddr, "kafka", "127.0.0.1:9092", "Kafka server address (default: 127.0.0.1:9092)")
 	flag.BoolVar(&rpkiEnabled, "rpki", true, "Enable RPKI validation (default: true)")
+	flag.BoolVar(&aspaEnabled, "aspa", true, "Enable ASPA validation (default: true)")
+	flag.StringVar(&aspaURL, "aspa-url", "https://rpki-validator.ripe.net/json?exclude=routeOrigins&exclude=routerKeys", "Comma separated Routinator JSON URLs with ASPA data")
 	flag.StringVar(&statsSrvAddr, "stats", ":8080", "Stats server address (default: :8080)")
+	flag.IntVar(&syntheticAS, "synthetic-as", 50123, "Synthetic AS number (default: 0)") // TODO: use 50123 just for testing, put back 0 before prod build
+	flag.BoolVar(&isSyntheticSrc, "synthetic-src", true, "Enable synthetic source (default: true), when true then bgp updates are received from a non direct bgp source, example from bgpinjector")
 }
 
 func tempProcFunc(ctx context.Context, msgChan <-chan *kafka_consumer.ObservedKafkaMessage, validators []validator.RouteValidator) {
@@ -60,18 +70,19 @@ func tempProcFunc(ctx context.Context, msgChan <-chan *kafka_consumer.ObservedKa
 					continue
 				}
 				route := &commontypes.RouteToInspect{
-					Action:      m.Action,
-					Prefix:      m.Prefix,
-					PrefixLen:   int(m.PrefixLen),
-					IsIPv4:      m.IsIPv4,
-					OriginAS:    m.OriginAS,
-					ASPath:      m.BaseAttributes.ASPath,
-					PeerASN:     m.PeerASN,
-					PeerIP:      net.ParseIP(m.PeerIP),
-					PeerType:    m.PeerType,
-					BMPSourceIP: net.ParseIP(m.RouterIP),
-					PathID:      m.PathID,
-					Timestamp:   routeTimestamp(m.Timestamp, msg.Timestamp),
+					Action:         m.Action,
+					Prefix:         m.Prefix,
+					PrefixLen:      int(m.PrefixLen),
+					IsIPv4:         m.IsIPv4,
+					OriginAS:       m.OriginAS,
+					ASPath:         m.BaseAttributes.ASPath,
+					ASPathSegments: m.BaseAttributes.ASPathSegments,
+					PeerASN:        m.PeerASN,
+					PeerIP:         net.ParseIP(m.PeerIP),
+					PeerType:       m.PeerType,
+					BMPSourceIP:    net.ParseIP(m.RouterIP),
+					PathID:         m.PathID,
+					Timestamp:      routeTimestamp(m.Timestamp, msg.Timestamp),
 				}
 				env := &commontypes.InspectionEnvelope{
 					Topic:     msg.Topic,
@@ -86,8 +97,12 @@ func tempProcFunc(ctx context.Context, msgChan <-chan *kafka_consumer.ObservedKa
 				for _, validator := range validators {
 					if validator != nil {
 						result := validator.Validate(ctx, route)
-						if result.State != "valid" && result.State != "not_found" {
+						if result.State == "invalid" || result.State == "error" {
 							glog.Warningf("calling %s validator for route: %+v, result: %+v", validator.Name(), route, result)
+						} else if result.State != "valid" && result.State != "not_found" {
+							if glog.V(5) && result.Reason != string(aspa.ValidationReasonNoAttestation) && result.Reason != string(aspa.ValidationReasonRoleRequired) {
+								glog.Infof("calling %s validator for route: %+v, result: %+v", validator.Name(), route, result)
+							}
 						} else {
 							if glog.V(9) {
 								glog.Infof("calling %s validator for route: %+v, result: %+v", validator.Name(), route, result)
@@ -135,33 +150,41 @@ func main() {
 		glog.Errorf("failed to start stats server: %v", err)
 		os.Exit(1)
 	}
+	if isSyntheticSrc && syntheticAS == 0 {
+		glog.Errorf("synthetic source is enabled but synthetic AS number is not provided, exiting")
+		os.Exit(1)
+	}
 	if glog.V(5) {
 		glog.Infof("stats server started: address=%s", statsSrv.Addr())
 	}
 
 	var rpkiValidator *rpki.Validator
+	var aspaValidator *aspa.Validator
+	var rpkiCfg rpki.ValidatorConfig
+	var aspaCfg aspa.ValidatorConfig
 	validators := []validator.RouteValidator{}
-	rpkiCfg := rpki.ValidatorConfig{
-		SourceType:        "url",
-		SourceFormat:      "json",
-		VRPFile:           "/tmp/vrps.cache.json",
-		VRPURL:            []string{"https://rpki-validator.ripe.net/json", "https://console.rpki-client.org/rpki.json"},
-		LoadRetryInterval: 1 * time.Minute,
-		RefreshInterval:   15 * time.Minute,
-		FetchTimeout:      120 * time.Second,
-		MaxResponseBytes:  256 * 1024 * 1024, // 256 MB
-		RequireInitial:    true,
-		LogInvalid:        true,
-		LogValid:          true,
-		StaleAfter:        1 * time.Hour,
-		ExpireAfter:       24 * time.Hour,
-	}
-	if glog.V(5) {
-		glog.Infof("RPKI config: enabled=%t source_type=%s source_format=%s vrp_file=%s vrp_urls=%v load_retry_interval=%s refresh_interval=%s fetch_timeout=%s max_response_bytes=%d require_initial=%t stale_after=%s expire_after=%s",
-			rpkiEnabled, rpkiCfg.SourceType, rpkiCfg.SourceFormat, rpkiCfg.VRPFile, rpkiCfg.VRPURL, rpkiCfg.LoadRetryInterval,
-			rpkiCfg.RefreshInterval, rpkiCfg.FetchTimeout, rpkiCfg.MaxResponseBytes, rpkiCfg.RequireInitial, rpkiCfg.StaleAfter, rpkiCfg.ExpireAfter)
-	}
+
 	if rpkiEnabled {
+		rpkiCfg = rpki.ValidatorConfig{
+			SourceType:        "url",
+			SourceFormat:      "json",
+			VRPFile:           "/tmp/vrps.cache.json",
+			VRPURL:            []string{"https://rpki-validator.ripe.net/json"},
+			LoadRetryInterval: 1 * time.Minute,
+			RefreshInterval:   15 * time.Minute,
+			FetchTimeout:      120 * time.Second,
+			MaxResponseBytes:  256 * 1024 * 1024, // 256 MB
+			RequireInitial:    true,
+			LogInvalid:        true,
+			LogValid:          true,
+			StaleAfter:        1 * time.Hour,
+			ExpireAfter:       24 * time.Hour,
+		}
+		if glog.V(5) {
+			glog.Infof("RPKI config: enabled=%t source_type=%s source_format=%s vrp_file=%s vrp_urls=%v load_retry_interval=%s refresh_interval=%s fetch_timeout=%s max_response_bytes=%d require_initial=%t stale_after=%s expire_after=%s",
+				rpkiEnabled, rpkiCfg.SourceType, rpkiCfg.SourceFormat, rpkiCfg.VRPFile, rpkiCfg.VRPURL, rpkiCfg.LoadRetryInterval,
+				rpkiCfg.RefreshInterval, rpkiCfg.FetchTimeout, rpkiCfg.MaxResponseBytes, rpkiCfg.RequireInitial, rpkiCfg.StaleAfter, rpkiCfg.ExpireAfter)
+		}
 		if glog.V(5) {
 			glog.Infof("initializing RPKI validator")
 		}
@@ -174,6 +197,47 @@ func main() {
 				glog.Infof("RPKI validator initialized")
 			}
 			validators = append(validators, &validator.RPKIRouteValidator{Validator: rpkiValidator})
+		}
+	}
+	if aspaEnabled {
+		aspaCfg = aspa.ValidatorConfig{
+			SnapshotConfig: snapshot.SourceConfig{
+				Name:              "aspa-validator",
+				SourceType:        "url",
+				SourceFormat:      "json",
+				SourceFile:        "/tmp/aspa.cache.json",
+				SourceURLs:        splitCSV(aspaURL),
+				LoadRetryInterval: 1 * time.Minute,
+				RefreshInterval:   15 * time.Minute,
+				FetchTimeout:      120 * time.Second,
+				MaxResponseBytes:  256 * 1024 * 1024,
+				StaleAfter:        1 * time.Hour,
+				ExpireAfter:       24 * time.Hour,
+				RequireInitial:    true,
+			},
+			IsSyntheticSrc: isSyntheticSrc,
+			SyntheticAS:    syntheticAS,
+			LogInvalid:     true,
+			LogValid:       true,
+		}
+		if glog.V(5) {
+			glog.Infof("ASPA config: enabled=%t source_type=%s source_format=%s source_file=%s source_urls=%v load_retry_interval=%s refresh_interval=%s fetch_timeout=%s max_response_bytes=%d require_initial=%t stale_after=%s expire_after=%s synthetic_src=%t synthetic_as=%d role=%s",
+				aspaEnabled, aspaCfg.SnapshotConfig.SourceType, aspaCfg.SnapshotConfig.SourceFormat, aspaCfg.SnapshotConfig.SourceFile, aspaCfg.SnapshotConfig.SourceURLs, aspaCfg.SnapshotConfig.LoadRetryInterval,
+				aspaCfg.SnapshotConfig.RefreshInterval, aspaCfg.SnapshotConfig.FetchTimeout, aspaCfg.SnapshotConfig.MaxResponseBytes, aspaCfg.SnapshotConfig.RequireInitial, aspaCfg.SnapshotConfig.StaleAfter, aspaCfg.SnapshotConfig.ExpireAfter,
+				aspaCfg.IsSyntheticSrc, aspaCfg.SyntheticAS, aspaCfg.Role.String())
+		}
+		if glog.V(5) {
+			glog.Infof("initializing ASPA validator")
+		}
+		aspaValidator, err = aspa.NewValidator(ctx, &aspaCfg, statsSrv)
+		if err != nil {
+			glog.Errorf("failed to create ASPA validator: %v, ASPA check will be disabled", err)
+			aspaEnabled = false
+		} else {
+			if glog.V(5) {
+				glog.Infof("ASPA validator initialized")
+			}
+			validators = append(validators, &validator.ASPARouteValidator{Validator: aspaValidator})
 		}
 	}
 
@@ -275,6 +339,19 @@ func main() {
 	}
 	glog.Info("Kafka consumer stopped, stopping route validator...")
 	glog.Info("Shutting down gobmp_route_validator...")
+}
+
+func splitCSV(raw string) []string {
+	items := strings.Split(raw, ",")
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		item = strings.TrimSpace(item)
+		if item != "" {
+			out = append(out, item)
+		}
+	}
+
+	return out
 }
 
 func routeTimestamp(raw string, fallback time.Time) time.Time {

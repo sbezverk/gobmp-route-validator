@@ -1,0 +1,28 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "aspa",
+    srcs = [
+        "types.go",
+        "errors.go",
+    ],
+    importpath = "github.com/sbezverk/gobmp-route-validator/pkg/aspa",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@com_github_golang_glog//:glog",
+        "@com_github_sbezverk_tools//stats_server",
+        "@com_github_sbezverk_gobmp//pkg/bgp",
+        "//pkg/snapshot",
+    ],
+)
+
+go_test(
+    name = "aspa_test",
+    srcs = ["types_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":aspa"],
+    deps = [
+        "@com_github_sbezverk_gobmp//pkg/bgp",
+        "//pkg/snapshot",
+    ],
+)

@@ -5,6 +5,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/sbezverk/gobmp/pkg/bgp"
 	"github.com/sbezverk/tools/kafka_consumer"
 )
 
@@ -25,16 +26,17 @@ type InspectionEnvelope struct {
 }
 
 type RouteToInspect struct {
-	Action      string
-	Prefix      string
-	PrefixLen   int
-	IsIPv4      bool
-	OriginAS    uint32
-	ASPath      []uint32
-	PeerASN     uint32
-	PeerIP      net.IP
-	BMPSourceIP net.IP
-	PeerType    uint8
-	PathID      int32
-	Timestamp   time.Time
+	Action         string
+	Prefix         string
+	PrefixLen      int
+	IsIPv4         bool
+	OriginAS       uint32
+	ASPath         []uint32
+	ASPathSegments []bgp.ASPathSegment
+	PeerASN        uint32
+	PeerIP         net.IP
+	BMPSourceIP    net.IP
+	PeerType       uint8
+	PathID         int32
+	Timestamp      time.Time
 }

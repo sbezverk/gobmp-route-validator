@@ -74,6 +74,8 @@ unattended `docker compose up -d`:
   avoid proxy-prone ports.
 - gobmp-route-validator publishes its stats API on
   `VALIDATOR_STATS_PORT=18081` by default.
+- gobmp-route-validator downloads ASPA data from `ASPA_URL`, defaulting to the
+  Routinator JSON endpoint with route origins and router keys excluded.
 - `NO_PROXY`/`no_proxy` defaults include localhost and the Docker testbed
   subnets/services so API, BGP, Kafka, validator, and XRd traffic stays local
   even when `HTTP_PROXY`/`http_proxy` are needed for external RIS Live access.
