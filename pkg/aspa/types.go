@@ -153,8 +153,12 @@ type Route struct {
 }
 
 type Store struct {
-	ProvidersByCustomer map[uint32]providerSet
-	EntriesCount        int
+	ProvidersByCustomer         map[uint32]providerSet
+	EntriesCount                int64
+	RecordsCount                int64
+	CustomersCount              int64
+	ProviderAuthorizationsCount int64
+	AS0RecordsCount             int64
 }
 
 var _ snapshot.SnapshotBuilder[Store] = &Validator{}
@@ -241,16 +245,14 @@ func (v *Validator) Decode(ctx context.Context, reader io.Reader) (*Store, snaps
 		}
 	}
 	// Store's EntriesCount is a number of unique customer ASNs in the ProvidersByCustomer map
-	store.EntriesCount = len(store.ProvidersByCustomer)
-	providerAuthorizations := countProviderAuthorizations(store)
-	as0Records := countAS0Records(store)
-	v.aspaSnapshotRecordsTotal.Store(int64(len(tbl.ASPAs)))
-	v.aspaSnapshotCustomersTotal.Store(int64(store.EntriesCount))
-	v.aspaSnapshotProviderAuthorizationsTotal.Store(int64(providerAuthorizations))
-	v.aspaSnapshotAS0RecordsTotal.Store(int64(as0Records))
+	store.EntriesCount = int64(len(store.ProvidersByCustomer))
+	store.RecordsCount = int64(len(tbl.ASPAs))
+	store.CustomersCount = store.EntriesCount
+	store.ProviderAuthorizationsCount = int64(countProviderAuthorizations(store))
+	store.AS0RecordsCount = int64(countAS0Records(store))
 	if glog.V(5) {
 		glog.Infof("built ASPA store: records=%d customers=%d provider_authorizations=%d as0_records=%d",
-			len(tbl.ASPAs), store.EntriesCount, providerAuthorizations, as0Records)
+			len(tbl.ASPAs), store.EntriesCount, store.ProviderAuthorizationsCount, store.AS0RecordsCount)
 	}
 	return store, snapshot.SnapshotMetadata{
 		GeneratedAt: generatedAt,
@@ -267,8 +269,8 @@ func (v *Validator) Check(ctx context.Context, store *Store) error {
 	if len(store.ProvidersByCustomer) == 0 {
 		return fmt.Errorf("aspa store has no providers by customer entries")
 	}
-	if len(store.ProvidersByCustomer) != store.EntriesCount {
-		return fmt.Errorf("aspa store has %d providers by customer entries, but metadata says %d", len(store.ProvidersByCustomer), store.EntriesCount)
+	if int64(len(store.ProvidersByCustomer)) != store.EntriesCount {
+		return fmt.Errorf("aspa store has %d providers by customer entries, but metadata says %d", int64(len(store.ProvidersByCustomer)), store.EntriesCount)
 	}
 	for customer, providers := range store.ProvidersByCustomer {
 		if customer == 0 {
@@ -824,6 +826,16 @@ func (v *Validator) GetASPAStats() ASPAStats {
 		ASPASnapshotProviderAuthorizationsTotal: v.aspaSnapshotProviderAuthorizationsTotal.Load(),
 		ASPASnapshotAS0RecordsTotal:             v.aspaSnapshotAS0RecordsTotal.Load(),
 		SnapshotStats:                           stats,
+	}
+
+	currentSnapshot, state := v.snapshotMgr.Current()
+	if state == snapshot.SnapshotFresh || state == snapshot.SnapshotStale {
+		if currentSnapshot != nil && currentSnapshot.Store != nil {
+			aspaStats.ASPASnapshotProviderAuthorizationsTotal = currentSnapshot.Store.ProviderAuthorizationsCount
+			aspaStats.ASPASnapshotAS0RecordsTotal = currentSnapshot.Store.AS0RecordsCount
+			aspaStats.ASPASnapshotRecordsTotal = currentSnapshot.Store.RecordsCount
+			aspaStats.ASPASnapshotCustomersTotal = currentSnapshot.Store.CustomersCount
+		}
 	}
 
 	return aspaStats

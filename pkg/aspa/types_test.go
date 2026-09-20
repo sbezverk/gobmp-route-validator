@@ -155,17 +155,66 @@ func TestDecodeNormalizesASZeroAfterUnion(t *testing.T) {
 			if got := countAS0Records(store); got != tt.wantAS0Records {
 				t.Fatalf("AS0 records=%d, want %d", got, tt.wantAS0Records)
 			}
-			if got := v.aspaSnapshotRecordsTotal.Load(); got != int64(len(tt.records)) {
-				t.Fatalf("record counter=%d, want %d", got, len(tt.records))
+			if got := store.RecordsCount; got != int64(len(tt.records)) {
+				t.Fatalf("store record count=%d, want %d", got, len(tt.records))
 			}
-			if got := v.aspaSnapshotCustomersTotal.Load(); got != 1 {
-				t.Fatalf("customer counter=%d, want 1", got)
+			if got := store.CustomersCount; got != 1 {
+				t.Fatalf("store customer count=%d, want 1", got)
 			}
-			if got := v.aspaSnapshotProviderAuthorizationsTotal.Load(); got != int64(tt.wantProviderAuthorizations) {
-				t.Fatalf("provider authorization counter=%d, want %d", got, tt.wantProviderAuthorizations)
+			if got := store.ProviderAuthorizationsCount; got != int64(tt.wantProviderAuthorizations) {
+				t.Fatalf("store provider authorization count=%d, want %d", got, tt.wantProviderAuthorizations)
 			}
-			if got := v.aspaSnapshotAS0RecordsTotal.Load(); got != int64(tt.wantAS0Records) {
-				t.Fatalf("AS0 counter=%d, want %d", got, tt.wantAS0Records)
+			if got := store.AS0RecordsCount; got != int64(tt.wantAS0Records) {
+				t.Fatalf("store AS0 record count=%d, want %d", got, tt.wantAS0Records)
+			}
+		})
+	}
+}
+
+func TestGetASPAStatsUsesInstalledSnapshotCounts(t *testing.T) {
+	records := []ASPA{
+		{Customer: "AS65000", Providers: []string{"AS65010", "AS65011"}, TA: "test"},
+		{Customer: "AS65000", Providers: []string{"AS65012"}, TA: "test"},
+		{Customer: "AS65001", Providers: []string{"AS0"}, TA: "test"},
+	}
+
+	tests := []struct {
+		name       string
+		staleAfter time.Duration
+		wantState  snapshot.SnapshotState
+	}{
+		{
+			name:       "fresh snapshot",
+			staleAfter: time.Hour,
+			wantState:  snapshot.SnapshotFresh,
+		},
+		{
+			name:       "stale snapshot",
+			staleAfter: 10 * time.Millisecond,
+			wantState:  snapshot.SnapshotStale,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := newFileBackedValidatorWithStaleAfter(t, UnknownPeer, false, 0, records, tt.staleAfter)
+			waitForSnapshotState(t, v, tt.wantState)
+
+			stats := v.GetASPAStats()
+			if stats.SnapshotStats.SnapshotState != tt.wantState.String() {
+				t.Fatalf("snapshot state=%q, want %q", stats.SnapshotStats.SnapshotState, tt.wantState.String())
+			}
+			if stats.ASPASnapshotRecordsTotal != 3 {
+				t.Fatalf("snapshot records=%d, want 3", stats.ASPASnapshotRecordsTotal)
+			}
+			if stats.ASPASnapshotCustomersTotal != 2 {
+				t.Fatalf("snapshot customers=%d, want 2", stats.ASPASnapshotCustomersTotal)
+			}
+			if stats.ASPASnapshotProviderAuthorizationsTotal != 4 {
+				t.Fatalf("snapshot provider authorizations=%d, want 4", stats.ASPASnapshotProviderAuthorizationsTotal)
+			}
+			if stats.ASPASnapshotAS0RecordsTotal != 1 {
+				t.Fatalf("snapshot AS0 records=%d, want 1", stats.ASPASnapshotAS0RecordsTotal)
 			}
 		})
 	}
@@ -517,6 +566,11 @@ func equalUint32s(a, b []uint32) bool {
 
 func newFileBackedValidator(t *testing.T, role PeerRole, synthetic bool, syntheticAS int, records []ASPA) *Validator {
 	t.Helper()
+	return newFileBackedValidatorWithStaleAfter(t, role, synthetic, syntheticAS, records, time.Hour)
+}
+
+func newFileBackedValidatorWithStaleAfter(t *testing.T, role PeerRole, synthetic bool, syntheticAS int, records []ASPA, staleAfter time.Duration) *Validator {
+	t.Helper()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -529,7 +583,7 @@ func newFileBackedValidator(t *testing.T, role PeerRole, synthetic bool, synthet
 			SourceFile:        writeASPAFile(t, records),
 			LoadRetryInterval: 10 * time.Millisecond,
 			RefreshInterval:   time.Hour,
-			StaleAfter:        time.Hour,
+			StaleAfter:        staleAfter,
 			ExpireAfter:       24 * time.Hour,
 			RequireInitial:    true,
 		},
@@ -543,6 +597,26 @@ func newFileBackedValidator(t *testing.T, role PeerRole, synthetic bool, synthet
 	waitForSnapshot(t, v)
 
 	return v
+}
+
+func waitForSnapshotState(t *testing.T, v *Validator, want snapshot.SnapshotState) {
+	t.Helper()
+
+	deadline := time.After(2 * time.Second)
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		_, state := v.snapshotMgr.Current()
+		if state == want {
+			return
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("snapshot state=%s, want %s", state, want)
+		case <-ticker.C:
+		}
+	}
 }
 
 func waitForSnapshot(t *testing.T, v *Validator) {
