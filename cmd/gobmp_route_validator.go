@@ -32,6 +32,7 @@ var (
 	statsSrvAddr   string
 	syntheticAS    int
 	isSyntheticSrc bool
+	peerRole       string
 )
 
 const statsStartupCheckTimeout = 250 * time.Millisecond
@@ -44,6 +45,7 @@ func init() {
 	flag.StringVar(&statsSrvAddr, "stats", ":8080", "Stats server address (default: :8080)")
 	flag.IntVar(&syntheticAS, "synthetic-as", 0, "Synthetic AS number (default: 0)")
 	flag.BoolVar(&isSyntheticSrc, "synthetic-src", false, "Enable synthetic source (default: false), when true then bgp updates are received from a non direct bgp source, example from bgpinjector")
+	flag.StringVar(&peerRole, "peer-role", "unknown", "Peer role (default: unknown), used to specify the role of the BGP peer, accepted values are: `customer`, `provider`, `peer`, `routeserver`, `routeserverclient`, `complex`")
 }
 
 func tempProcFunc(ctx context.Context, msgChan <-chan *kafka_consumer.ObservedKafkaMessage, validators []validator.RouteValidator) {
@@ -219,6 +221,25 @@ func main() {
 			SyntheticAS:    syntheticAS,
 			LogInvalid:     true,
 			LogValid:       true,
+		}
+		switch peerRole {
+		case "customer":
+			aspaCfg.Role = aspa.CustomerPeer
+		case "provider":
+			aspaCfg.Role = aspa.ProviderPeer
+		case "peer":
+			aspaCfg.Role = aspa.PeerPeer
+		case "routeserver":
+			aspaCfg.Role = aspa.RouteServerPeer
+		case "routeserverclient":
+			aspaCfg.Role = aspa.RouteServerClientPeer
+		case "complex":
+			aspaCfg.Role = aspa.ComplexPeer
+		case "unknown":
+			aspaCfg.Role = aspa.UnknownPeer
+		default:
+			glog.Errorf("unknown peer role: %s", peerRole)
+			os.Exit(1)
 		}
 		if glog.V(5) {
 			glog.Infof("ASPA config: enabled=%t source_type=%s source_format=%s source_file=%s source_urls=%v load_retry_interval=%s refresh_interval=%s fetch_timeout=%s max_response_bytes=%d require_initial=%t stale_after=%s expire_after=%s synthetic_src=%t synthetic_as=%d role=%s",

@@ -492,13 +492,6 @@ func (v *Validator) Validate(route *Route) (result ValidationResult, err error) 
 	asPath = v.prepareASPath(asPath)
 	normalizedASPath = asPath
 	snap, state := v.snapshotMgr.Current()
-	if snap == nil || snap.Store == nil {
-		return ValidationResult{
-			State:         UnknownState,
-			SnapshotState: state,
-			Reason:        ValidationReasonSnapshotUnavailable,
-		}, ASPAErrSnapshotUnavailable
-	}
 	switch state {
 	case snapshot.SnapshotExpired:
 		return ValidationResult{
@@ -512,6 +505,13 @@ func (v *Validator) Validate(route *Route) (result ValidationResult, err error) 
 			SnapshotState: state,
 			Reason:        ValidationReasonSnapshotUnavailable,
 		}, nil
+	}
+	if snap == nil || snap.Store == nil {
+		return ValidationResult{
+			State:         UnknownState,
+			SnapshotState: state,
+			Reason:        ValidationReasonSnapshotUnavailable,
+		}, ASPAErrSnapshotUnavailable
 	}
 	maxUpRamp := len(asPath)
 	minUpRamp := maxUpRamp
