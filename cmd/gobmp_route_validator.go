@@ -42,8 +42,8 @@ func init() {
 	flag.BoolVar(&aspaEnabled, "aspa", true, "Enable ASPA validation (default: true)")
 	flag.StringVar(&aspaURL, "aspa-url", "https://rpki-validator.ripe.net/json?exclude=routeOrigins&exclude=routerKeys", "Comma separated Routinator JSON URLs with ASPA data")
 	flag.StringVar(&statsSrvAddr, "stats", ":8080", "Stats server address (default: :8080)")
-	flag.IntVar(&syntheticAS, "synthetic-as", 50123, "Synthetic AS number (default: 0)") // TODO: use 50123 just for testing, put back 0 before prod build
-	flag.BoolVar(&isSyntheticSrc, "synthetic-src", true, "Enable synthetic source (default: true), when true then bgp updates are received from a non direct bgp source, example from bgpinjector")
+	flag.IntVar(&syntheticAS, "synthetic-as", 0, "Synthetic AS number (default: 0)")
+	flag.BoolVar(&isSyntheticSrc, "synthetic-src", false, "Enable synthetic source (default: false), when true then bgp updates are received from a non direct bgp source, example from bgpinjector")
 }
 
 func tempProcFunc(ctx context.Context, msgChan <-chan *kafka_consumer.ObservedKafkaMessage, validators []validator.RouteValidator) {
