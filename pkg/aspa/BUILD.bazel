@@ -13,6 +13,7 @@ go_library(
         "@com_github_sbezverk_tools//stats_server",
         "@com_github_sbezverk_gobmp//pkg/bgp",
         "//pkg/snapshot",
+        "//pkg/common_types"
     ],
 )
 

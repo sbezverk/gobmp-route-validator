@@ -40,3 +40,5 @@ type RouteToInspect struct {
 	PathID         int32
 	Timestamp      time.Time
 }
+
+type ValidationReason string

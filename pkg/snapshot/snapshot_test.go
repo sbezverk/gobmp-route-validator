@@ -195,7 +195,7 @@ func TestNewSnapshotManagerValidation(t *testing.T) {
 }
 
 func TestNewSnapshotFromFile(t *testing.T) {
-	generatedAt := time.Date(2026, 7, 31, 10, 0, 0, 123, time.UTC)
+	generatedAt := time.Now().UTC().Add(-time.Minute)
 	sourceFile := writeTestSnapshotFile(t, t.TempDir(), "source.json", generatedAt, []string{"one", "two"})
 	sm := newTestManager(t, &SourceConfig{
 		Name:           "file-snapshot",
@@ -238,9 +238,59 @@ func TestNewSnapshotFromFile(t *testing.T) {
 	}
 }
 
+func TestNewSnapshotFromFileHonorsFreshnessThresholds(t *testing.T) {
+	tests := []struct {
+		name        string
+		generatedAt time.Time
+		wantStatus  SnapshotState
+		wantErr     bool
+	}{
+		{
+			name:        "stale file",
+			generatedAt: time.Now().UTC().Add(-2 * time.Hour),
+			wantStatus:  SnapshotStale,
+		},
+		{
+			name:        "expired file",
+			generatedAt: time.Now().UTC().Add(-25 * time.Hour),
+			wantStatus:  SnapshotUnavailable,
+			wantErr:     true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sourceFile := writeTestSnapshotFile(t, t.TempDir(), "source.json", tt.generatedAt, []string{"entry"})
+			sm := newTestManager(t, &SourceConfig{
+				Name:           "file-freshness",
+				SourceType:     "file",
+				SourceFormat:   "json",
+				SourceFile:     sourceFile,
+				StaleAfter:     time.Hour,
+				ExpireAfter:    24 * time.Hour,
+				RequireInitial: true,
+			})
+
+			snap, status, err := sm.newSnapshot(context.Background())
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("newSnapshot error=%v, wantErr=%t", err, tt.wantErr)
+			}
+			if status != tt.wantStatus {
+				t.Fatalf("status=%s, want %s", status, tt.wantStatus)
+			}
+			if tt.wantErr && snap != nil {
+				t.Fatalf("snapshot=%+v, want nil", snap)
+			}
+			if !tt.wantErr && (snap == nil || snap.Store == nil) {
+				t.Fatalf("snapshot=%+v, want installed store", snap)
+			}
+		})
+	}
+}
+
 func TestNewSnapshotFromURLPromotesDownloadedCache(t *testing.T) {
 	dir := t.TempDir()
-	generatedAt := time.Date(2026, 7, 31, 11, 0, 0, 0, time.UTC)
+	generatedAt := time.Now().UTC().Add(-time.Minute)
 	payload := marshalTestSnapshot(t, generatedAt, []string{"downloaded"})
 	sourceURL := "https://example.com/snapshot.json"
 	restoreHTTPClient := replaceHTTPClient(func(timeout time.Duration) *http.Client {

@@ -5,8 +5,6 @@ go_library(
     srcs = [
         "errors.go",
         "types.go",
-        "validator.go",
-        "manager.go",
     ],
     importpath = "github.com/sbezverk/gobmp-route-validator/pkg/rpki",
     visibility = ["//visibility:public"],
@@ -14,6 +12,8 @@ go_library(
         "@com_github_gaissmai_bart//:bart",
         "@com_github_golang_glog//:glog",
         "@com_github_sbezverk_tools//stats_server",
+        "//pkg/snapshot",
+        "//pkg/common_types",
     ],
 )
 
@@ -24,5 +24,6 @@ go_test(
         "validator_test.go",
     ],
     data = glob(["testdata/**"]),
+    deps = ["//pkg/snapshot"],
     embed = [":rpki"],
 )

@@ -182,7 +182,7 @@ func NewSnapshotManager[T any](cfg *SourceConfig, builder SnapshotBuilder[T]) (*
 		}
 		parsedURLs, err := parseURLs(localConfig.SourceURLs)
 		if err != nil {
-			return nil, fmt.Errorf("failed to parse source URLs: %v", err)
+			return nil, fmt.Errorf("failed to parse source URLs: %w", err)
 		}
 		if len(parsedURLs) == 0 {
 			return nil, fmt.Errorf("%w: no valid %s URLs provided for source type \"url\"", SnapshotErrInvalidSourceType, localConfig.GetName())
@@ -520,9 +520,7 @@ func (sm *SnapshotManager[T]) newSnapshot(ctx context.Context) (*Snapshot[T], Sn
 	snap.Metadata = &metadata
 	snapshotTime := tableGeneratedAt(&metadata)
 	status = SnapshotFresh
-	// checking if snapshot was built from the stale file
 	if oldSnapshot {
-		status = SnapshotStale
 		fs, err := os.Stat(snapshotSrc)
 		if err != nil {
 			glog.Errorf("%s file %s access error: %v, cannot load stale snapshot", sm.cfg.GetName(), snapshotSrc, err)
@@ -538,13 +536,22 @@ func (sm *SnapshotManager[T]) newSnapshot(ctx context.Context) (*Snapshot[T], Sn
 		if generatedAt := tableGeneratedAt(&metadata); !generatedAt.IsZero() {
 			snapshotTime = generatedAt
 		}
-		if time.Since(snapshotTime) > sm.cfg.ExpireAfter {
-			glog.Errorf("file %s generated at %s is older than ExpireAfter duration, cannot load stale snapshot", snapshotSrc, snapshotTime.UTC().Format(time.RFC3339))
-			if !sm.cfg.RequireInitial {
-				return nil, SnapshotUnavailable, nil
-			}
-			return nil, SnapshotUnavailable, fmt.Errorf("failed to load %s table from file %s: expired", sm.cfg.Name, snapshotSrc)
+	}
+	freshnessTime := snapshotTime
+	now := time.Now().UTC()
+	if freshnessTime.IsZero() || freshnessTime.After(now) {
+		freshnessTime = now
+	}
+	age := now.Sub(freshnessTime)
+	if age > sm.cfg.ExpireAfter {
+		glog.Errorf("%s source %s generated at %s is older than ExpireAfter duration", sm.cfg.GetName(), snapshotSrc, snapshotTime.UTC().Format(time.RFC3339))
+		if !sm.cfg.RequireInitial {
+			return nil, SnapshotUnavailable, nil
 		}
+		return nil, SnapshotUnavailable, fmt.Errorf("failed to load %s snapshot from %s: expired", sm.cfg.GetName(), snapshotSrc)
+	}
+	if oldSnapshot || age > sm.cfg.StaleAfter {
+		status = SnapshotStale
 	}
 	if sType == "url" {
 		if sFile != "" && !oldSnapshot {

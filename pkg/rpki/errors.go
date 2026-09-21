@@ -9,4 +9,5 @@ var (
 	RPKIErrInvalidRouteObject      = errors.New("rpki: Invalid route object")
 	RPKIErrValidatorNotInitialized = errors.New("rpki: Validator is not initialized")
 	RPKIErrInvalidSourceURL        = errors.New("rpki: Invalid source URL")
+	RPKIErrSnapshotUnavailable     = errors.New("rpki: Snapshot unavailable")
 )

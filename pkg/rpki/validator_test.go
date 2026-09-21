@@ -1,574 +1,256 @@
 package rpki
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
-	"io"
-	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sbezverk/gobmp-route-validator/pkg/snapshot"
 )
 
-func TestNewValidatorLoadsFileAndBuildsBuckets(t *testing.T) {
-	validator := newTestValidator(t, "validator_roas.json")
+func TestDecodeBuildsVRPStore(t *testing.T) {
+	f, err := os.Open(fixturePath(t, "validator_roas.json"))
+	if err != nil {
+		t.Fatalf("Open() error=%v", err)
+	}
+	defer f.Close()
 
-	if validator.snapshot.Load() == nil || validator.snapshot.Load().table == nil {
-		t.Fatal("currentTable is nil")
+	v := &Validator{}
+	store, metadata, err := v.Decode(context.Background(), f)
+	if err != nil {
+		t.Fatalf("Decode() error=%v", err)
+	}
+	if err := v.Check(context.Background(), store); err != nil {
+		t.Fatalf("Check() error=%v", err)
+	}
+	if metadata.EntriesCount != 6 {
+		t.Fatalf("metadata entries=%d, want 6", metadata.EntriesCount)
+	}
+	if metadata.GeneratedAt.IsZero() {
+		t.Fatal("metadata generated time is zero")
+	}
+	if store.VRPCount != 6 || store.IPv4VRPCount != 5 || store.IPv6VRPCount != 1 {
+		t.Fatalf("store counts=(%d,%d,%d), want (6,5,1)", store.VRPCount, store.IPv4VRPCount, store.IPv6VRPCount)
 	}
 
 	tests := []struct {
 		name      string
 		prefix    string
-		wantASN   uint32
+		asn       uint32
 		wantMax   int
 		wantFound bool
 	}{
-		{
-			name:      "deduplicates by keeping largest max length",
-			prefix:    "10.0.0.0/8",
-			wantASN:   65000,
-			wantMax:   24,
-			wantFound: true,
-		},
-		{
-			name:      "keeps second ASN on same prefix",
-			prefix:    "10.0.0.0/8",
-			wantASN:   65001,
-			wantMax:   16,
-			wantFound: true,
-		},
-		{
-			name:      "keeps more-specific prefix separate",
-			prefix:    "10.0.1.0/24",
-			wantASN:   65002,
-			wantMax:   24,
-			wantFound: true,
-		},
-		{
-			name:      "masks non-canonical prefix before insert",
-			prefix:    "192.0.2.0/24",
-			wantASN:   65003,
-			wantMax:   24,
-			wantFound: true,
-		},
-		{
-			name:      "loads IPv6 prefix",
-			prefix:    "2001:db8::/32",
-			wantASN:   65010,
-			wantMax:   48,
-			wantFound: true,
-		},
-		{
-			name:      "does not invent absent prefix",
-			prefix:    "10.0.2.0/24",
-			wantASN:   65002,
-			wantFound: false,
-		},
+		{name: "largest duplicate max length", prefix: "10.0.0.0/8", asn: 65000, wantMax: 24, wantFound: true},
+		{name: "second ASN on same prefix", prefix: "10.0.0.0/8", asn: 65001, wantMax: 16, wantFound: true},
+		{name: "more-specific prefix", prefix: "10.0.1.0/24", asn: 65002, wantMax: 24, wantFound: true},
+		{name: "masked source prefix", prefix: "192.0.2.0/24", asn: 65003, wantMax: 24, wantFound: true},
+		{name: "IPv6 prefix", prefix: "2001:db8::/32", asn: 65010, wantMax: 48, wantFound: true},
+		{name: "absent prefix", prefix: "10.0.2.0/24", asn: 65002, wantFound: false},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			bucket, ok := validator.snapshot.Load().table.Get(mustPrefix(t, tt.prefix))
+			bucket, ok := store.bartTable.Get(mustPrefix(t, tt.prefix))
 			if ok != tt.wantFound {
-				t.Fatalf("Get(%s) found=%v, want %v", tt.prefix, ok, tt.wantFound)
+				t.Fatalf("Get(%s) found=%t, want %t", tt.prefix, ok, tt.wantFound)
 			}
 			if !tt.wantFound {
 				return
 			}
-
-			gotMax, ok := bucket.byASN[tt.wantASN]
-			if !ok {
-				t.Fatalf("bucket for %s missing ASN %d", tt.prefix, tt.wantASN)
-			}
-			if gotMax != tt.wantMax {
-				t.Fatalf("bucket for %s ASN %d maxLength=%d, want %d", tt.prefix, tt.wantASN, gotMax, tt.wantMax)
+			if got := bucket.byASN[tt.asn]; got != tt.wantMax {
+				t.Fatalf("prefix %s ASN %d maxLength=%d, want %d", tt.prefix, tt.asn, got, tt.wantMax)
 			}
 		})
 	}
 }
 
-func TestValidatorStatsSnapshotReflectsCurrentState(t *testing.T) {
-	validator := newTestValidator(t, "validator_roas.json")
+func TestDecodeRejectsInvalidVRPTables(t *testing.T) {
+	tests := []struct {
+		name    string
+		payload string
+	}{
+		{name: "malformed JSON", payload: "{"},
+		{name: "trailing JSON", payload: validVRPJSON("AS65000", "10.0.0.0/8", 24) + `{}`},
+		{name: "missing generated timestamp", payload: `{"metadata":{"generatedTime":"2026-07-16T09:04:45Z"},"roas":[{"asn":"AS65000","prefix":"10.0.0.0/8","maxLength":24,"ta":"test"}]}`},
+		{name: "missing generated time", payload: `{"metadata":{"generated":1784192685},"roas":[{"asn":"AS65000","prefix":"10.0.0.0/8","maxLength":24,"ta":"test"}]}`},
+		{name: "invalid generated time", payload: `{"metadata":{"generated":1784192685,"generatedTime":"bad"},"roas":[{"asn":"AS65000","prefix":"10.0.0.0/8","maxLength":24,"ta":"test"}]}`},
+		{name: "no ROAs", payload: validVRPTableJSON(nil)},
+		{name: "missing ASN", payload: validVRPTableJSON([]ROA{{Prefix: "10.0.0.0/8", MaxLength: 24, TA: "test"}})},
+		{name: "ASN without AS prefix", payload: validVRPTableJSON([]ROA{{ASN: "65000", Prefix: "10.0.0.0/8", MaxLength: 24, TA: "test"}})},
+		{name: "ASN outside uint32", payload: validVRPTableJSON([]ROA{{ASN: "AS4294967296", Prefix: "10.0.0.0/8", MaxLength: 24, TA: "test"}})},
+		{name: "invalid prefix", payload: validVRPTableJSON([]ROA{{ASN: "AS65000", Prefix: "bad", MaxLength: 24, TA: "test"}})},
+		{name: "missing max length", payload: validVRPTableJSON([]ROA{{ASN: "AS65000", Prefix: "10.0.0.0/8", TA: "test"}})},
+		{name: "IPv4 max length too large", payload: validVRPTableJSON([]ROA{{ASN: "AS65000", Prefix: "10.0.0.0/8", MaxLength: 33, TA: "test"}})},
+		{name: "IPv6 max length too large", payload: validVRPTableJSON([]ROA{{ASN: "AS65000", Prefix: "2001:db8::/32", MaxLength: 129, TA: "test"}})},
+		{name: "max length shorter than prefix", payload: validVRPTableJSON([]ROA{{ASN: "AS65000", Prefix: "10.0.0.0/8", MaxLength: 7, TA: "test"}})},
+		{name: "missing trust anchor", payload: validVRPTableJSON([]ROA{{ASN: "AS65000", Prefix: "10.0.0.0/8", MaxLength: 24}})},
+	}
 
-	if _, err := validator.Validate(&Route{
-		Prefix:    "10.0.0.0",
-		PrefixLen: 8,
-		OriginAS:  65000,
-	}); err != nil {
-		t.Fatalf("Validate(valid) error=%v", err)
-	}
-	if _, err := validator.Validate(&Route{
-		Prefix:    "10.0.7.0",
-		PrefixLen: 24,
-		OriginAS:  65100,
-	}); err != nil {
-		t.Fatalf("Validate(invalid) error=%v", err)
-	}
-
-	stats := validator.GetStatsSnapshot()
-	if stats.RPKISnapshotVRPsTotal != 6 {
-		t.Fatalf("snapshot VRPs total=%d, want 6", stats.RPKISnapshotVRPsTotal)
-	}
-	if stats.RPKISnapshotIPv4VRPsTotal != 5 {
-		t.Fatalf("snapshot IPv4 VRPs total=%d, want 5", stats.RPKISnapshotIPv4VRPsTotal)
-	}
-	if stats.RPKISnapshotIPv6VRPsTotal != 1 {
-		t.Fatalf("snapshot IPv6 VRPs total=%d, want 1", stats.RPKISnapshotIPv6VRPsTotal)
-	}
-	if stats.RPKIValidateTotal != 2 {
-		t.Fatalf("validate total=%d, want 2", stats.RPKIValidateTotal)
-	}
-	if stats.RPKIValidateInvalidTotal != 1 {
-		t.Fatalf("validate invalid total=%d, want 1", stats.RPKIValidateInvalidTotal)
-	}
-	if stats.RPKISnapshotSwapsTotal != 1 {
-		t.Fatalf("snapshot swaps total=%d, want 1", stats.RPKISnapshotSwapsTotal)
-	}
-	if _, err := validator.GetStatsJson(); err != nil {
-		t.Fatalf("GetStatsJson() error=%v", err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store, _, err := (&Validator{}).Decode(context.Background(), bytes.NewBufferString(tt.payload))
+			if err == nil {
+				t.Fatalf("Decode() store=%+v, want error", store)
+			}
+			if store != nil {
+				t.Fatalf("Decode() store=%+v, want nil on error", store)
+			}
+		})
 	}
 }
 
-func TestUpdateMaxInt64OnlyRaisesValue(t *testing.T) {
-	var value atomic.Int64
-
-	updateMaxInt64(&value, 10)
-	updateMaxInt64(&value, 3)
-	updateMaxInt64(&value, 12)
-
-	if got := value.Load(); got != 12 {
-		t.Fatalf("max value=%d, want 12", got)
+func TestCheckRejectsInvalidStore(t *testing.T) {
+	v := &Validator{}
+	if err := v.Check(context.Background(), nil); err == nil {
+		t.Fatal("Check(nil) succeeded, want error")
+	}
+	if err := v.Check(context.Background(), &Store{}); err == nil {
+		t.Fatal("Check(empty store) succeeded, want error")
 	}
 }
 
 func TestNewValidatorRejectsBadConfig(t *testing.T) {
 	tests := []struct {
-		name            string
-		cfg             *ValidatorConfig
-		wantErr         error
-		wantAnyErr      bool
-		wantUnavailable bool
+		name       string
+		cfg        *ValidatorConfig
+		wantErr    error
+		wantAnyErr bool
 	}{
-		{
-			name:       "nil config",
-			cfg:        nil,
-			wantAnyErr: true,
-		},
+		{name: "nil config", wantAnyErr: true},
 		{
 			name: "unsupported source",
-			cfg: &ValidatorConfig{
-				SourceType:   "http",
-				SourceFormat: "json",
-			},
-			wantErr: RPKIErrInvalidSourceType,
+			cfg: &ValidatorConfig{SnapshotConfig: snapshot.SourceConfig{
+				SourceType: "http", SourceFormat: "json",
+			}},
+			wantErr: snapshot.SnapshotErrInvalidSourceType,
 		},
 		{
 			name: "unsupported format",
-			cfg: &ValidatorConfig{
-				SourceType:   "file",
-				SourceFormat: "xml",
-				VRPFile:      fixturePath(t, "validator_roas.json"),
-			},
-			wantErr: RPKIErrInvalidSourceFormat,
+			cfg: &ValidatorConfig{SnapshotConfig: snapshot.SourceConfig{
+				SourceType: "file", SourceFormat: "xml", SourceFile: fixturePath(t, "validator_roas.json"),
+			}},
+			wantErr: snapshot.SnapshotErrInvalidSourceFormat,
 		},
 		{
-			name: "url source without urls",
-			cfg: &ValidatorConfig{
-				SourceType:       "url",
-				SourceFormat:     "json",
-				MaxResponseBytes: 1 << 20,
-			},
-			wantErr: RPKIErrInvalidSourceType,
+			name: "URL source without URLs",
+			cfg: &ValidatorConfig{SnapshotConfig: snapshot.SourceConfig{
+				SourceType: "url", SourceFormat: "json",
+			}},
+			wantErr: snapshot.SnapshotErrInvalidSourceType,
 		},
 		{
-			name: "url source rejects http",
-			cfg: &ValidatorConfig{
-				SourceType:       "url",
-				SourceFormat:     "json",
-				VRPURL:           []string{"http://example.com/vrps.json"},
-				MaxResponseBytes: 1 << 20,
-			},
-			wantErr: RPKIErrInvalidSourceURL,
+			name: "URL source rejects HTTP",
+			cfg: &ValidatorConfig{SnapshotConfig: snapshot.SourceConfig{
+				SourceType: "url", SourceFormat: "json", SourceURLs: []string{"http://example.com/vrps.json"},
+			}},
+			wantErr: snapshot.SnapshotErrInvalidSourceURL,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			validator, err := NewValidator(tt.cfg, nil)
-			if tt.wantUnavailable {
-				if err != nil {
-					t.Fatalf("NewValidator() error=%v, want nil", err)
-				}
-				assertUnavailableValidator(t, validator)
-				return
-			}
-			if tt.wantAnyErr {
-				if err == nil {
-					t.Fatal("NewValidator() succeeded, want error")
-				}
-				return
-			}
+			validator, err := NewValidator(context.Background(), tt.cfg, nil)
 			if err == nil {
-				t.Fatal("NewValidator() succeeded, want error")
+				t.Fatalf("NewValidator() validator=%+v, want error", validator)
 			}
-			if !errors.Is(err, tt.wantErr) {
+			if !tt.wantAnyErr && !errors.Is(err, tt.wantErr) {
 				t.Fatalf("NewValidator() error=%v, want errors.Is(..., %v)", err, tt.wantErr)
 			}
 		})
 	}
 }
 
-func TestNewValidatorReturnsUnavailableForInvalidROAs(t *testing.T) {
-	tests := []struct {
-		name string
-		json string
-	}{
-		{
-			name: "max length shorter than prefix length",
-			json: `{
-  "metadata": {"generated": 1784192685, "generatedTime": "2026-07-16T09:04:45Z"},
-  "roas": [{"asn": "AS65000", "prefix": "10.0.0.0/8", "maxLength": 7, "ta": "test"}]
-}`,
-		},
-		{
-			name: "IPv4 max length too long",
-			json: `{
-  "metadata": {"generated": 1784192685, "generatedTime": "2026-07-16T09:04:45Z"},
-  "roas": [{"asn": "AS65000", "prefix": "10.0.0.0/8", "maxLength": 33, "ta": "test"}]
-}`,
-		},
-		{
-			name: "invalid ASN",
-			json: `{
-  "metadata": {"generated": 1784192685, "generatedTime": "2026-07-16T09:04:45Z"},
-  "roas": [{"asn": "65000", "prefix": "10.0.0.0/8", "maxLength": 24, "ta": "test"}]
-}`,
-		},
-	}
+func TestNewValidatorUsesStableSnapshotName(t *testing.T) {
+	file := writeTempVRPJSON(t, validVRPJSON("AS65000", "10.0.0.0/8", 24))
+	cfg := testValidatorConfig(file, time.Hour, 24*time.Hour)
+	cfg.SnapshotConfig.Name = ""
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			file := writeTempVRPJSON(t, tt.json)
-			validator, err := NewValidator(&ValidatorConfig{
-				SourceType:   "file",
-				SourceFormat: "json",
-				VRPFile:      file,
-			}, nil)
-			if err != nil {
-				t.Fatalf("NewValidator() error=%v, want nil", err)
-			}
-			assertUnavailableValidator(t, validator)
-		})
-	}
-}
-
-func TestNewValidatorAllowsASZeroROA(t *testing.T) {
-	file := writeTempVRPJSON(t, `{
-  "metadata": {"generated": 1784192685, "generatedTime": "2026-07-16T09:04:45Z"},
-  "roas": [
-    {"asn": "AS0", "prefix": "203.0.113.0/24", "maxLength": 24, "ta": "test"},
-    {"asn": "AS0", "prefix": "198.51.100.0/24", "maxLength": 24, "ta": "test"},
-    {"asn": "AS65000", "prefix": "198.51.100.0/24", "maxLength": 24, "ta": "test"}
-  ]
-}`)
-	validator, err := NewValidator(&ValidatorConfig{
-		SourceType:   "file",
-		SourceFormat: "json",
-		VRPFile:      file,
-	}, nil)
+	v, err := NewValidator(ctx, cfg, nil)
 	if err != nil {
 		t.Fatalf("NewValidator() error=%v", err)
 	}
+	waitForSnapshotState(t, v, snapshot.SnapshotFresh)
+	if got := v.GetStatsSnapshot().SnapshotStats.SnapshotName; got != v.Name() {
+		t.Fatalf("snapshot name=%q, want %q", got, v.Name())
+	}
+}
 
+func TestValidate(t *testing.T) {
+	v := newTestValidator(t, "validator_roas.json")
 	tests := []struct {
 		name       string
 		route      Route
 		wantState  ValidationState
 		wantReason string
 	}{
-		{
-			name: "AS0-only covering ROA makes route invalid",
-			route: Route{
-				Prefix:    "203.0.113.0",
-				PrefixLen: 24,
-				OriginAS:  65000,
-			},
-			wantState:  Invalid,
-			wantReason: ValidationReasonOriginASMismatch,
-		},
-		{
-			name: "matching nonzero ROA remains valid",
-			route: Route{
-				Prefix:    "198.51.100.0",
-				PrefixLen: 24,
-				OriginAS:  65000,
-			},
-			wantState:  Valid,
-			wantReason: ValidationReasonMatchingROA,
-		},
+		{name: "valid exact prefix", route: Route{Prefix: "10.0.0.0", PrefixLen: 8, OriginAS: 65000}, wantState: ValidState, wantReason: string(ValidationReasonMatchingROA)},
+		{name: "valid more-specific", route: Route{Prefix: "10.0.7.0", PrefixLen: 24, OriginAS: 65000}, wantState: ValidState, wantReason: string(ValidationReasonMatchingROA)},
+		{name: "unauthorized origin", route: Route{Prefix: "10.0.7.0", PrefixLen: 24, OriginAS: 65100}, wantState: InvalidState, wantReason: string(ValidationReasonOriginASMismatch)},
+		{name: "prefix length exceeded", route: Route{Prefix: "10.0.7.0", PrefixLen: 24, OriginAS: 65001}, wantState: InvalidState, wantReason: string(ValidationReasonPrefixLengthExceeded)},
+		{name: "not found", route: Route{Prefix: "198.51.100.0", PrefixLen: 24, OriginAS: 65000}, wantState: NotFoundState, wantReason: string(ValidationReasonNoCoveringROA)},
+		{name: "valid IPv6", route: Route{Prefix: "2001:db8:1::", PrefixLen: 48, OriginAS: 65010}, wantState: ValidState, wantReason: string(ValidationReasonMatchingROA)},
+		{name: "non-canonical route", route: Route{Prefix: "10.0.7.9", PrefixLen: 24, OriginAS: 65000}, wantState: ValidState, wantReason: string(ValidationReasonMatchingROA)},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := validator.Validate(&tt.route)
+			got, err := v.Validate(&tt.route)
 			if err != nil {
 				t.Fatalf("Validate() error=%v", err)
 			}
-			if got.State != tt.wantState {
-				t.Fatalf("Validate() state=%v, want %v", got.State, tt.wantState)
+			if got.State != tt.wantState || string(got.Reason) != tt.wantReason {
+				t.Fatalf("Validate()=(%s,%q), want (%s,%q)", got.State, got.Reason, tt.wantState, tt.wantReason)
 			}
-			if got.Reason != tt.wantReason {
-				t.Fatalf("Validate() reason=%q, want %q", got.Reason, tt.wantReason)
-			}
-		})
-	}
-}
-
-func TestNewValidatorLoadsURLAndPromotesCacheFile(t *testing.T) {
-	body := testVRPJSON("AS65000", "10.0.0.0/8", 24)
-	vrpURL := "https://rpki.test/vrps.json"
-	setTestVRPHTTPClient(t, newTestVRPHTTPClient(http.StatusOK, body))
-
-	vrpFile := filepath.Join(t.TempDir(), "vrps.cache.json")
-	cfg := &ValidatorConfig{
-		SourceType:       "url",
-		SourceFormat:     "json",
-		VRPFile:          vrpFile,
-		VRPURL:           []string{vrpURL},
-		FetchTimeout:     time.Second,
-		MaxResponseBytes: 1 << 20,
-		StaleAfter:       time.Hour,
-		ExpireAfter:      time.Hour,
-		RequireInitial:   true,
-	}
-
-	validator, err := NewValidator(cfg, nil)
-	if err != nil {
-		t.Fatalf("NewValidator() error=%v", err)
-	}
-	if validator.snapshotSrc != vrpURL {
-		t.Fatalf("snapshotSrc=%q, want %q", validator.snapshotSrc, vrpURL)
-	}
-	if validator.getSnapshotStatus() != SnapshotFresh {
-		t.Fatalf("snapshot status=%v, want %v", validator.getSnapshotStatus(), SnapshotFresh)
-	}
-	if _, err := os.Stat(vrpFile); err != nil {
-		t.Fatalf("promoted VRP file stat error=%v", err)
-	}
-	if _, err := os.Stat(cfg.cacheFile); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("cache file stat error=%v, want not exist", err)
-	}
-
-	got, err := validator.Validate(&Route{
-		Prefix:    "10.0.0.0",
-		PrefixLen: 8,
-		OriginAS:  65000,
-	})
-	if err != nil {
-		t.Fatalf("Validate() error=%v", err)
-	}
-	if got.State != Valid {
-		t.Fatalf("Validate() state=%v, want %v", got.State, Valid)
-	}
-
-	promoted, err := loadVRPTableFromFile(vrpFile)
-	if err != nil {
-		t.Fatalf("loadVRPTableFromFile(%q) error=%v", vrpFile, err)
-	}
-	if len(promoted.ROAs) != 1 || promoted.ROAs[0].ASN != "AS65000" {
-		t.Fatalf("promoted ROAs=%+v, want AS65000", promoted.ROAs)
-	}
-}
-
-func TestNewValidatorFallsBackToStaleFileWhenURLDownloadFails(t *testing.T) {
-	vrpURL := "https://rpki.test/vrps.json"
-	setTestVRPHTTPClient(t, newTestVRPHTTPClient(http.StatusServiceUnavailable, "temporarily unavailable"))
-
-	vrpFile := writeTempVRPJSON(t, testVRPJSON("AS65050", "10.0.0.0/8", 24))
-	cfg := &ValidatorConfig{
-		SourceType:       "url",
-		SourceFormat:     "json",
-		VRPFile:          vrpFile,
-		VRPURL:           []string{vrpURL},
-		FetchTimeout:     time.Second,
-		MaxResponseBytes: 1 << 20,
-		StaleAfter:       time.Hour,
-		ExpireAfter:      time.Hour,
-		RequireInitial:   true,
-	}
-
-	validator, err := NewValidator(cfg, nil)
-	if err != nil {
-		t.Fatalf("NewValidator() error=%v", err)
-	}
-	if validator.getSnapshotStatus() != SnapshotStale {
-		t.Fatalf("snapshot status=%v, want %v", validator.getSnapshotStatus(), SnapshotStale)
-	}
-
-	got, err := validator.Validate(&Route{
-		Prefix:    "10.0.0.0",
-		PrefixLen: 8,
-		OriginAS:  65050,
-	})
-	if err != nil {
-		t.Fatalf("Validate() error=%v", err)
-	}
-	if got.State != Valid {
-		t.Fatalf("Validate() state=%v, want %v", got.State, Valid)
-	}
-}
-
-func TestNewValidatorRejectsExpiredFallbackFileByGeneratedTime(t *testing.T) {
-	vrpURL := "https://rpki.test/vrps.json"
-	setTestVRPHTTPClient(t, newTestVRPHTTPClient(http.StatusServiceUnavailable, "temporarily unavailable"))
-
-	vrpFile := writeTempVRPJSON(t, testVRPJSONGeneratedAt(time.Now().Add(-2*time.Hour), "AS65050", "10.0.0.0/8", 24))
-	validator, err := NewValidator(&ValidatorConfig{
-		SourceType:       "url",
-		SourceFormat:     "json",
-		VRPFile:          vrpFile,
-		VRPURL:           []string{vrpURL},
-		FetchTimeout:     time.Second,
-		MaxResponseBytes: 1 << 20,
-		StaleAfter:       time.Hour,
-		ExpireAfter:      time.Hour,
-		RequireInitial:   false,
-	}, nil)
-	if err != nil {
-		t.Fatalf("NewValidator() error=%v", err)
-	}
-	assertUnavailableValidator(t, validator)
-}
-
-func TestNewValidatorReturnsUnavailableWhenURLAndFallbackAreUnavailable(t *testing.T) {
-	vrpURL := "https://rpki.test/vrps.json"
-	setTestVRPHTTPClient(t, newTestVRPHTTPClient(http.StatusServiceUnavailable, "temporarily unavailable"))
-
-	validator, err := NewValidator(&ValidatorConfig{
-		SourceType:       "url",
-		SourceFormat:     "json",
-		VRPFile:          filepath.Join(t.TempDir(), "missing-vrps.json"),
-		VRPURL:           []string{vrpURL},
-		FetchTimeout:     time.Second,
-		MaxResponseBytes: 1 << 20,
-		StaleAfter:       time.Hour,
-		ExpireAfter:      time.Hour,
-		RequireInitial:   false,
-	}, nil)
-	if err != nil {
-		t.Fatalf("NewValidator() error=%v", err)
-	}
-	assertUnavailableValidator(t, validator)
-}
-
-func TestValidateScaffold(t *testing.T) {
-	validator := newTestValidator(t, "validator_roas.json")
-
-	tests := []struct {
-		name       string
-		route      Route
-		wantState  ValidationState
-		wantReason string
-	}{
-		{
-			name: "valid exact prefix",
-			route: Route{
-				Prefix:    "10.0.0.0",
-				PrefixLen: 8,
-				OriginAS:  65000,
-			},
-			wantState:  Valid,
-			wantReason: ValidationReasonMatchingROA,
-		},
-		{
-			name: "valid more-specific within maxLength",
-			route: Route{
-				Prefix:    "10.0.7.0",
-				PrefixLen: 24,
-				OriginAS:  65000,
-			},
-			wantState:  Valid,
-			wantReason: ValidationReasonMatchingROA,
-		},
-		{
-			name: "unauthorized origin ASN",
-			route: Route{
-				Prefix:    "10.0.7.0",
-				PrefixLen: 24,
-				OriginAS:  65100,
-			},
-			wantState:  Invalid,
-			wantReason: ValidationReasonOriginASMismatch,
-		},
-		{
-			name: "prefix length exceeds maxLength",
-			route: Route{
-				Prefix:    "10.0.7.0",
-				PrefixLen: 24,
-				OriginAS:  65001,
-			},
-			wantState:  Invalid,
-			wantReason: ValidationReasonPrefixLengthExceeded,
-		},
-		{
-			name: "not found",
-			route: Route{
-				Prefix:    "198.51.100.0",
-				PrefixLen: 24,
-				OriginAS:  65000,
-			},
-			wantState:  NotFound,
-			wantReason: ValidationReasonNoCoveringROA,
-		},
-		{
-			name: "valid IPv6",
-			route: Route{
-				Prefix:    "2001:db8:1::",
-				PrefixLen: 48,
-				OriginAS:  65010,
-			},
-			wantState:  Valid,
-			wantReason: ValidationReasonMatchingROA,
-		},
-		{
-			name: "valid non-canonical route prefix",
-			route: Route{
-				Prefix:    "10.0.7.9",
-				PrefixLen: 24,
-				OriginAS:  65000,
-			},
-			wantState:  Valid,
-			wantReason: ValidationReasonMatchingROA,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-
-			got, err := validator.Validate(&tt.route)
-			if err != nil {
-				t.Fatalf("Validate() error=%v", err)
-			}
-			if got.State != tt.wantState {
-				t.Fatalf("Validate() state=%v, want %v", got.State, tt.wantState)
-			}
-			if got.Reason != tt.wantReason {
-				t.Fatalf("Validate() reason=%q, want %q", got.Reason, tt.wantReason)
+			if got.SnapshotState != snapshot.SnapshotFresh {
+				t.Fatalf("snapshot state=%s, want fresh", got.SnapshotState)
 			}
 			if got.RoutePrefix.IsValid() && got.RoutePrefix != got.RoutePrefix.Masked() {
-				t.Fatalf("Validate() returned non-canonical route prefix %s", got.RoutePrefix)
+				t.Fatalf("returned non-canonical prefix %s", got.RoutePrefix)
+			}
+		})
+	}
+}
+
+func TestValidateAllowsASZeroVRP(t *testing.T) {
+	file := writeTempVRPJSON(t, validVRPTableJSON([]ROA{
+		{ASN: "AS0", Prefix: "203.0.113.0/24", MaxLength: 24, TA: "test"},
+		{ASN: "AS0", Prefix: "198.51.100.0/24", MaxLength: 24, TA: "test"},
+		{ASN: "AS65000", Prefix: "198.51.100.0/24", MaxLength: 24, TA: "test"},
+	}))
+	v := newTestValidatorFromFile(t, file, time.Hour, 24*time.Hour)
+
+	tests := []struct {
+		name       string
+		route      Route
+		wantState  ValidationState
+		wantReason string
+	}{
+		{name: "AS0-only covering VRP", route: Route{Prefix: "203.0.113.0", PrefixLen: 24, OriginAS: 65000}, wantState: InvalidState, wantReason: string(ValidationReasonOriginASMismatch)},
+		{name: "matching nonzero VRP", route: Route{Prefix: "198.51.100.0", PrefixLen: 24, OriginAS: 65000}, wantState: ValidState, wantReason: string(ValidationReasonMatchingROA)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := v.Validate(&tt.route)
+			if err != nil {
+				t.Fatalf("Validate() error=%v", err)
+			}
+			if got.State != tt.wantState || string(got.Reason) != tt.wantReason {
+				t.Fatalf("Validate()=(%s,%q), want (%s,%q)", got.State, got.Reason, tt.wantState, tt.wantReason)
 			}
 		})
 	}
 }
 
 func TestValidateRejectsInvalidInput(t *testing.T) {
-	validator := newTestValidator(t, "validator_roas.json")
-
+	v := newTestValidator(t, "validator_roas.json")
 	tests := []struct {
 		name       string
 		validator  *Validator
@@ -577,142 +259,150 @@ func TestValidateRejectsInvalidInput(t *testing.T) {
 		wantReason string
 		wantErr    error
 	}{
-		{
-			name:       "nil route",
-			validator:  validator,
-			route:      nil,
-			wantState:  Invalid,
-			wantReason: ValidationReasonInvalidRoute,
-			wantErr:    RPKIErrInvalidRouteObject,
-		},
-		{
-			name:      "invalid route prefix",
-			validator: validator,
-			route: &Route{
-				Prefix:    "not-a-prefix",
-				PrefixLen: 24,
-				OriginAS:  65000,
-			},
-			wantState:  Invalid,
-			wantReason: ValidationReasonInvalidRoute,
-			wantErr:    RPKIErrInvalidRouteObject,
-		},
-		{
-			name:      "origin AS zero",
-			validator: validator,
-			route: &Route{
-				Prefix:    "10.0.0.0",
-				PrefixLen: 8,
-				OriginAS:  0,
-			},
-			wantState:  Invalid,
-			wantReason: ValidationReasonInvalidOriginAS,
-			wantErr:    RPKIErrInvalidRouteObject,
-		},
-		{
-			name:      "nil validator",
-			validator: nil,
-			route: &Route{
-				Prefix:    "10.0.0.0",
-				PrefixLen: 8,
-				OriginAS:  65000,
-			},
-			wantState:  Unavailable,
-			wantReason: ValidationReasonValidatorNotInitialized,
-			wantErr:    RPKIErrValidatorNotInitialized,
-		},
-		{
-			name:      "validator without loaded table",
-			validator: &Validator{},
-			route: &Route{
-				Prefix:    "10.0.0.0",
-				PrefixLen: 8,
-				OriginAS:  65000,
-			},
-			wantState:  Unavailable,
-			wantReason: ValidationReasonSnapshotUnavailable,
-			wantErr:    RPKIErrValidatorNotInitialized,
-		},
+		{name: "nil route", validator: v, wantState: InvalidState, wantReason: string(ValidationReasonInvalidRoute), wantErr: RPKIErrInvalidRouteObject},
+		{name: "invalid prefix", validator: v, route: &Route{Prefix: "bad", PrefixLen: 24, OriginAS: 65000}, wantState: InvalidState, wantReason: string(ValidationReasonInvalidRoute), wantErr: RPKIErrInvalidRouteObject},
+		{name: "origin AS zero", validator: v, route: &Route{Prefix: "10.0.0.0", PrefixLen: 8}, wantState: InvalidState, wantReason: string(ValidationReasonInvalidOriginAS), wantErr: RPKIErrInvalidRouteObject},
+		{name: "nil validator", route: &Route{Prefix: "10.0.0.0", PrefixLen: 8, OriginAS: 65000}, wantState: UnavailableState, wantReason: string(ValidationReasonValidatorNotInitialized), wantErr: RPKIErrValidatorNotInitialized},
+		{name: "uninitialized validator", validator: &Validator{}, route: &Route{Prefix: "10.0.0.0", PrefixLen: 8, OriginAS: 65000}, wantState: UnavailableState, wantReason: string(ValidationReasonValidatorNotInitialized), wantErr: RPKIErrValidatorNotInitialized},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := tt.validator.Validate(tt.route)
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("Validate() error=%v, want errors.Is(..., %v)", err, tt.wantErr)
 			}
-			if got.State != tt.wantState {
-				t.Fatalf("Validate() state=%v, want %v", got.State, tt.wantState)
-			}
-			if got.Reason != tt.wantReason {
-				t.Fatalf("Validate() reason=%q, want %q", got.Reason, tt.wantReason)
+			if got.State != tt.wantState || string(got.Reason) != tt.wantReason {
+				t.Fatalf("Validate()=(%s,%q), want (%s,%q)", got.State, got.Reason, tt.wantState, tt.wantReason)
 			}
 		})
 	}
 }
 
-func newTestValidator(t *testing.T, fixture string) *Validator {
-	t.Helper()
-
-	validator, err := NewValidator(&ValidatorConfig{
-		SourceType:   "file",
-		SourceFormat: "json",
-		VRPFile:      fixturePath(t, fixture),
-	}, nil)
+func TestValidateWithUnavailableSnapshot(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	v, err := NewValidator(ctx, testValidatorConfig(filepath.Join(t.TempDir(), "missing.json"), time.Hour, 24*time.Hour), nil)
 	if err != nil {
 		t.Fatalf("NewValidator() error=%v", err)
 	}
 
-	return validator
+	got, err := v.Validate(&Route{Prefix: "10.0.0.0", PrefixLen: 8, OriginAS: 65000})
+	if err != nil {
+		t.Fatalf("Validate() error=%v, want nil", err)
+	}
+	if got.State != UnknownState || got.Reason != ValidationReasonSnapshotUnavailable {
+		t.Fatalf("Validate()=(%s,%q), want (unknown,%q)", got.State, got.Reason, ValidationReasonSnapshotUnavailable)
+	}
+	if got.SnapshotState != snapshot.SnapshotUnavailable {
+		t.Fatalf("snapshot state=%s, want unavailable", got.SnapshotState)
+	}
 }
 
-func assertUnavailableValidator(t *testing.T, validator *Validator) {
+func TestValidatorStatsUseInstalledSnapshot(t *testing.T) {
+	v := newTestValidator(t, "validator_roas.json")
+	if _, err := v.Validate(&Route{Prefix: "10.0.0.0", PrefixLen: 8, OriginAS: 65000}); err != nil {
+		t.Fatalf("Validate(valid) error=%v", err)
+	}
+	if _, err := v.Validate(&Route{Prefix: "10.0.7.0", PrefixLen: 24, OriginAS: 65100}); err != nil {
+		t.Fatalf("Validate(invalid) error=%v", err)
+	}
+
+	stats := v.GetStatsSnapshot()
+	if stats.RPKISnapshotVRPsTotal != 6 || stats.RPKISnapshotIPv4VRPsTotal != 5 || stats.RPKISnapshotIPv6VRPsTotal != 1 {
+		t.Fatalf("snapshot counts=(%d,%d,%d), want (6,5,1)", stats.RPKISnapshotVRPsTotal, stats.RPKISnapshotIPv4VRPsTotal, stats.RPKISnapshotIPv6VRPsTotal)
+	}
+	if stats.RPKIValidateTotal != 2 || stats.RPKIValidateInvalidTotal != 1 {
+		t.Fatalf("validation counts=(%d,%d), want (2,1)", stats.RPKIValidateTotal, stats.RPKIValidateInvalidTotal)
+	}
+	if stats.SnapshotStats.SnapshotName != "rpki-test" || stats.SnapshotStats.SnapshotState != snapshot.SnapshotFresh.String() {
+		t.Fatalf("snapshot stats=(%q,%q), want (rpki-test,fresh)", stats.SnapshotStats.SnapshotName, stats.SnapshotStats.SnapshotState)
+	}
+	if stats.SnapshotStats.SnapshotSwapsTotal != 1 {
+		t.Fatalf("snapshot swaps=%d, want 1", stats.SnapshotStats.SnapshotSwapsTotal)
+	}
+
+	raw, err := v.GetStatsJson()
+	if err != nil {
+		t.Fatalf("GetStatsJson() error=%v", err)
+	}
+	var decoded RPKIStatsSnapshot
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("Unmarshal(stats) error=%v", err)
+	}
+	if decoded.RPKISnapshotVRPsTotal != stats.RPKISnapshotVRPsTotal || decoded.SnapshotStats.SnapshotState != stats.SnapshotStats.SnapshotState {
+		t.Fatalf("decoded stats=%+v, want %+v", decoded, stats)
+	}
+}
+
+func TestUpdateMaxInt64OnlyRaisesValue(t *testing.T) {
+	var value atomic.Int64
+	updateMaxInt64(&value, 10)
+	updateMaxInt64(&value, 3)
+	updateMaxInt64(&value, 12)
+	if got := value.Load(); got != 12 {
+		t.Fatalf("max value=%d, want 12", got)
+	}
+}
+
+func newTestValidator(t *testing.T, fixture string) *Validator {
 	t.Helper()
+	return newTestValidatorFromFile(t, fixturePath(t, fixture), 10*365*24*time.Hour, 20*365*24*time.Hour)
+}
 
-	if validator == nil {
-		t.Fatal("validator is nil")
+func newTestValidatorFromFile(t *testing.T, file string, staleAfter, expireAfter time.Duration) *Validator {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	v, err := NewValidator(ctx, testValidatorConfig(file, staleAfter, expireAfter), nil)
+	if err != nil {
+		t.Fatalf("NewValidator() error=%v", err)
 	}
-	if validator.snapshot.Load() != nil && validator.snapshot.Load().table != nil {
-		t.Fatal("currentTable is not nil")
-	}
+	waitForSnapshotState(t, v, snapshot.SnapshotFresh)
+	return v
+}
 
-	got, err := validator.Validate(&Route{
-		Prefix:    "10.0.0.0",
-		PrefixLen: 8,
-		OriginAS:  65000,
-	})
-	if !errors.Is(err, RPKIErrValidatorNotInitialized) {
-		t.Fatalf("Validate() error=%v, want errors.Is(..., %v)", err, RPKIErrValidatorNotInitialized)
+func testValidatorConfig(file string, staleAfter, expireAfter time.Duration) *ValidatorConfig {
+	return &ValidatorConfig{SnapshotConfig: snapshot.SourceConfig{
+		Name:              "rpki-test",
+		SourceType:        "file",
+		SourceFormat:      "json",
+		SourceFile:        file,
+		LoadRetryInterval: 10 * time.Millisecond,
+		RefreshInterval:   time.Hour,
+		StaleAfter:        staleAfter,
+		ExpireAfter:       expireAfter,
+		RequireInitial:    false,
+	}}
+}
+
+func waitForSnapshotState(t *testing.T, v *Validator, want snapshot.SnapshotState) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	var last snapshot.SnapshotState
+	for time.Now().Before(deadline) {
+		current, state := v.snapshotMgr.Current()
+		last = state
+		if state == want && (want == snapshot.SnapshotUnavailable || current != nil && current.Store != nil) {
+			return
+		}
+		time.Sleep(time.Millisecond)
 	}
-	if got.State != Unavailable {
-		t.Fatalf("Validate() state=%v, want %v", got.State, Unavailable)
-	}
-	if got.Reason != ValidationReasonSnapshotUnavailable {
-		t.Fatalf("Validate() reason=%q, want %q", got.Reason, ValidationReasonSnapshotUnavailable)
-	}
+	t.Fatalf("snapshot state=%s, want %s", last, want)
 }
 
 func fixturePath(t *testing.T, name string) string {
 	t.Helper()
-
-	candidates := []string{
-		filepath.Join("testdata", name),
-		filepath.Join("pkg", "rpki", "testdata", name),
-	}
-
-	for _, candidate := range candidates {
+	for _, candidate := range []string{filepath.Join("testdata", name), filepath.Join("pkg", "rpki", "testdata", name)} {
 		if _, err := os.Stat(candidate); err == nil {
 			return candidate
 		}
 	}
-
-	t.Fatalf("fixture %q not found in candidates %v", name, candidates)
+	t.Fatalf("fixture %q not found", name)
 	return ""
 }
 
 func mustPrefix(t *testing.T, prefix string) netip.Prefix {
 	t.Helper()
-
 	parsed, err := netip.ParsePrefix(prefix)
 	if err != nil {
 		t.Fatalf("ParsePrefix(%q) error=%v", prefix, err)
@@ -722,7 +412,6 @@ func mustPrefix(t *testing.T, prefix string) netip.Prefix {
 
 func writeTempVRPJSON(t *testing.T, contents string) string {
 	t.Helper()
-
 	file := filepath.Join(t.TempDir(), "vrps.json")
 	if err := os.WriteFile(file, []byte(contents), 0o600); err != nil {
 		t.Fatalf("WriteFile() error=%v", err)
@@ -730,37 +419,18 @@ func writeTempVRPJSON(t *testing.T, contents string) string {
 	return file
 }
 
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
-	return f(req)
+func validVRPJSON(asn, prefix string, maxLength int) string {
+	return validVRPTableJSON([]ROA{{ASN: asn, Prefix: prefix, MaxLength: maxLength, TA: "test"}})
 }
 
-func newTestVRPHTTPClient(statusCode int, body string) *http.Client {
-	return &http.Client{
-		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			return &http.Response{
-				StatusCode:    statusCode,
-				Status:        http.StatusText(statusCode),
-				Header:        make(http.Header),
-				Body:          io.NopCloser(strings.NewReader(body)),
-				ContentLength: int64(len(body)),
-				Request:       req,
-			}, nil
-		}),
-	}
-}
-
-func setTestVRPHTTPClient(t *testing.T, client *http.Client) {
-	t.Helper()
-
-	previous := newVRPHTTPClient
-	newVRPHTTPClient = func(timeout time.Duration) *http.Client {
-		copied := *client
-		copied.Timeout = timeout
-		return &copied
-	}
-	t.Cleanup(func() {
-		newVRPHTTPClient = previous
+func validVRPTableJSON(roas []ROA) string {
+	now := time.Now().UTC()
+	payload, err := json.Marshal(VRPTable{
+		Metadata: Metadata{Generated: now.Unix(), GeneratedTime: now.Format(time.RFC3339Nano)},
+		ROAs:     roas,
 	})
+	if err != nil {
+		panic(err)
+	}
+	return string(payload)
 }

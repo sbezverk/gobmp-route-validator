@@ -83,8 +83,8 @@ func (v *ASPARouteValidator) Validate(ctx context.Context, route *commontypes.Ro
 
 type ValidationOutcome struct {
 	Validator string
-	State     string // valid, invalid, not_found, unavailable, error
-	Reason    string // invalid_asn, invalid_length, aspa_provider_invalid, etc.
+	State     string                       // valid, invalid, not_found, unavailable, error
+	Reason    commontypes.ValidationReason // invalid_asn, invalid_length, aspa_provider_invalid, etc.
 	Error     error
 	Details   any // optional typed/detail payload
 }
@@ -104,7 +104,7 @@ func mapASPAResult(result aspa.ValidationResult, err error) ValidationOutcome {
 	outcome := ValidationOutcome{
 		Validator: "aspa",
 		State:     result.State.String(),
-		Reason:    string(result.Reason),
+		Reason:    result.Reason,
 		Error:     err,
 		Details:   result,
 	}

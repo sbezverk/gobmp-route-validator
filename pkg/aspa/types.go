@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/golang/glog"
+	commontypes "github.com/sbezverk/gobmp-route-validator/pkg/common_types"
 	"github.com/sbezverk/gobmp-route-validator/pkg/snapshot"
 	"github.com/sbezverk/gobmp/pkg/bgp"
 	statsserver "github.com/sbezverk/tools/stats_server"
@@ -95,23 +96,21 @@ func (s ValidationState) String() string {
 	}
 }
 
-type ValidationReason string
-
 const (
-	ValidationReasonUnknown                  ValidationReason = "unknown"
-	ValidationReasonValid                    ValidationReason = "valid"
-	ValidationReasonSnapshotUnavailable      ValidationReason = "snapshot_unavailable"
-	ValidationReasonSnapshotExpired          ValidationReason = "snapshot_expired"
-	ValidationReasonValidatorNotInitialized  ValidationReason = "validator_not_initialized"
-	ValidationReasonInvalidASPath            ValidationReason = "invalid_as_path"
-	ValidationReasonUnsupportedASPathSegment ValidationReason = "unsupported_as_path_segment"
-	ValidationReasonPeerASNMismatch          ValidationReason = "peer_asn_mismatch"
-	ValidationReasonSyntheticASMissing       ValidationReason = "synthetic_as_missing"
-	ValidationReasonSyntheticASOnlyPath      ValidationReason = "synthetic_as_only_path"
-	ValidationReasonRoleNotSupported         ValidationReason = "role_not_supported"
-	ValidationReasonRoleRequired             ValidationReason = "role_required"
-	ValidationReasonNotProviderPlus          ValidationReason = "not_provider_plus"
-	ValidationReasonNoAttestation            ValidationReason = "no_attestation"
+	ValidationReasonUnknown                  commontypes.ValidationReason = "unknown"
+	ValidationReasonValid                    commontypes.ValidationReason = "valid"
+	ValidationReasonSnapshotUnavailable      commontypes.ValidationReason = "snapshot_unavailable"
+	ValidationReasonSnapshotExpired          commontypes.ValidationReason = "snapshot_expired"
+	ValidationReasonValidatorNotInitialized  commontypes.ValidationReason = "validator_not_initialized"
+	ValidationReasonInvalidASPath            commontypes.ValidationReason = "invalid_as_path"
+	ValidationReasonUnsupportedASPathSegment commontypes.ValidationReason = "unsupported_as_path_segment"
+	ValidationReasonPeerASNMismatch          commontypes.ValidationReason = "peer_asn_mismatch"
+	ValidationReasonSyntheticASMissing       commontypes.ValidationReason = "synthetic_as_missing"
+	ValidationReasonSyntheticASOnlyPath      commontypes.ValidationReason = "synthetic_as_only_path"
+	ValidationReasonRoleNotSupported         commontypes.ValidationReason = "role_not_supported"
+	ValidationReasonRoleRequired             commontypes.ValidationReason = "role_required"
+	ValidationReasonNotProviderPlus          commontypes.ValidationReason = "not_provider_plus"
+	ValidationReasonNoAttestation            commontypes.ValidationReason = "no_attestation"
 )
 
 type AuthorizationState uint8
@@ -135,7 +134,7 @@ type ValidationResult struct {
 	UpstreamState   ValidationState
 	DownstreamState ValidationState
 	SnapshotState   snapshot.SnapshotState
-	Reason          ValidationReason
+	Reason          commontypes.ValidationReason
 }
 
 type Route struct {
@@ -261,6 +260,7 @@ func (v *Validator) Decode(ctx context.Context, reader io.Reader) (*Store, snaps
 	}, nil
 
 }
+
 func (v *Validator) Check(ctx context.Context, store *Store) error {
 	// ProvidersByCustomer specific checks here
 	if store == nil {
@@ -351,11 +351,6 @@ func NewValidator(ctx context.Context, cfg *ValidatorConfig, statsSrv statsserve
 		cfg:      &localCfg,
 		statsSrv: statsSrv,
 	}
-	if statsSrv != nil {
-		if err := statsSrv.RegisterStatsProvider("aspa-validator", v); err != nil {
-			glog.Errorf("failed to register ASPA stats provider: %v", err)
-		}
-	}
 	switch localCfg.Role {
 	case UnknownPeer,
 		CustomerPeer,
@@ -381,11 +376,16 @@ func NewValidator(ctx context.Context, cfg *ValidatorConfig, statsSrv statsserve
 	}
 	sm, err := snapshot.NewSnapshotManager(&localCfg.SnapshotConfig, v)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create snapshot manager: %v", err)
+		return nil, fmt.Errorf("failed to create snapshot manager: %w", err)
 	}
 	v.snapshotMgr = sm
 	if err := v.snapshotMgr.Start(ctx); err != nil {
-		return nil, fmt.Errorf("failed to start snapshot manager: %v", err)
+		return nil, fmt.Errorf("failed to start snapshot manager: %w", err)
+	}
+	if statsSrv != nil {
+		if err := statsSrv.RegisterStatsProvider(v.Name(), v); err != nil {
+			glog.Errorf("failed to register ASPA stats provider: %v", err)
+		}
 	}
 
 	return v, nil
@@ -656,7 +656,7 @@ func (v *Validator) recordValidationStats(result ValidationResult, err error, du
 	updateMaxInt64(&v.aspaValidateDurationMaxMicroseconds, duration.Microseconds())
 }
 
-func (v *Validator) recordValidationReason(reason ValidationReason) {
+func (v *Validator) recordValidationReason(reason commontypes.ValidationReason) {
 	if v == nil {
 		return
 	}
@@ -931,7 +931,7 @@ func selectedPairs(role PeerRole, upstreamPairs, downstreamPairs []ASPair) []ASP
 	}
 }
 
-func validationReason(state ValidationState, role PeerRole, upstreamState, downstreamState ValidationState, invalidPairs, unknownPairs []ASPair) ValidationReason {
+func validationReason(state ValidationState, role PeerRole, upstreamState, downstreamState ValidationState, invalidPairs, unknownPairs []ASPair) commontypes.ValidationReason {
 	switch role {
 	case RouteServerPeer, RouteServerClientPeer:
 		return ValidationReasonRoleNotSupported

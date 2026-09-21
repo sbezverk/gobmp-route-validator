@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	commontypes "github.com/sbezverk/gobmp-route-validator/pkg/common_types"
 	"github.com/sbezverk/gobmp-route-validator/pkg/snapshot"
 	"github.com/sbezverk/gobmp/pkg/bgp"
 )
@@ -364,7 +365,7 @@ func TestValidateCustomerPeerStatesAndReasons(t *testing.T) {
 		name         string
 		records      []ASPA
 		wantState    ValidationState
-		wantReason   ValidationReason
+		wantReason   commontypes.ValidationReason
 		wantInvalid  []ASPair
 		wantUnknown  []ASPair
 		wantUpstream ValidationState
@@ -483,7 +484,7 @@ func TestValidateMalformedPathReasons(t *testing.T) {
 	tests := []struct {
 		name       string
 		route      *Route
-		wantReason ValidationReason
+		wantReason commontypes.ValidationReason
 	}{
 		{
 			name:       "empty path",
@@ -518,7 +519,7 @@ func TestValidateMalformedPathReasons(t *testing.T) {
 	}
 }
 
-func assertValidationResult(t *testing.T, got ValidationResult, wantState ValidationState, wantReason ValidationReason, wantInvalid, wantUnknown []ASPair) {
+func assertValidationResult(t *testing.T, got ValidationResult, wantState ValidationState, wantReason commontypes.ValidationReason, wantInvalid, wantUnknown []ASPair) {
 	t.Helper()
 
 	if got.State != wantState {

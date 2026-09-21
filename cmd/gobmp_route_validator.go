@@ -102,7 +102,7 @@ func tempProcFunc(ctx context.Context, msgChan <-chan *kafka_consumer.ObservedKa
 						if result.State == "invalid" || result.State == "error" {
 							glog.Warningf("calling %s validator for route: %+v, result: %+v", validator.Name(), route, result)
 						} else if result.State != "valid" && result.State != "not_found" {
-							if glog.V(5) && result.Reason != string(aspa.ValidationReasonNoAttestation) && result.Reason != string(aspa.ValidationReasonRoleRequired) {
+							if glog.V(5) && result.Reason != aspa.ValidationReasonNoAttestation && result.Reason != aspa.ValidationReasonRoleRequired {
 								glog.Infof("calling %s validator for route: %+v, result: %+v", validator.Name(), route, result)
 							}
 						} else {
@@ -168,29 +168,32 @@ func main() {
 
 	if rpkiEnabled {
 		rpkiCfg = rpki.ValidatorConfig{
-			SourceType:        "url",
-			SourceFormat:      "json",
-			VRPFile:           "/tmp/vrps.cache.json",
-			VRPURL:            []string{"https://rpki-validator.ripe.net/json"},
-			LoadRetryInterval: 1 * time.Minute,
-			RefreshInterval:   15 * time.Minute,
-			FetchTimeout:      120 * time.Second,
-			MaxResponseBytes:  256 * 1024 * 1024, // 256 MB
-			RequireInitial:    true,
-			LogInvalid:        true,
-			LogValid:          true,
-			StaleAfter:        1 * time.Hour,
-			ExpireAfter:       24 * time.Hour,
+			SnapshotConfig: snapshot.SourceConfig{
+				Name:              "rpki-validator",
+				SourceType:        "url",
+				SourceFormat:      "json",
+				SourceFile:        "/tmp/vrps.cache.json",
+				SourceURLs:        []string{"https://rpki-validator.ripe.net/json"},
+				LoadRetryInterval: 1 * time.Minute,
+				RefreshInterval:   15 * time.Minute,
+				FetchTimeout:      120 * time.Second,
+				MaxResponseBytes:  256 * 1024 * 1024, // 256 MB
+				RequireInitial:    true,
+				StaleAfter:        1 * time.Hour,
+				ExpireAfter:       24 * time.Hour,
+			},
+			LogInvalid: true,
+			LogValid:   true,
 		}
 		if glog.V(5) {
 			glog.Infof("RPKI config: enabled=%t source_type=%s source_format=%s vrp_file=%s vrp_urls=%v load_retry_interval=%s refresh_interval=%s fetch_timeout=%s max_response_bytes=%d require_initial=%t stale_after=%s expire_after=%s",
-				rpkiEnabled, rpkiCfg.SourceType, rpkiCfg.SourceFormat, rpkiCfg.VRPFile, rpkiCfg.VRPURL, rpkiCfg.LoadRetryInterval,
-				rpkiCfg.RefreshInterval, rpkiCfg.FetchTimeout, rpkiCfg.MaxResponseBytes, rpkiCfg.RequireInitial, rpkiCfg.StaleAfter, rpkiCfg.ExpireAfter)
+				rpkiEnabled, rpkiCfg.SnapshotConfig.SourceType, rpkiCfg.SnapshotConfig.SourceFormat, rpkiCfg.SnapshotConfig.SourceFile, rpkiCfg.SnapshotConfig.SourceURLs, rpkiCfg.SnapshotConfig.LoadRetryInterval,
+				rpkiCfg.SnapshotConfig.RefreshInterval, rpkiCfg.SnapshotConfig.FetchTimeout, rpkiCfg.SnapshotConfig.MaxResponseBytes, rpkiCfg.SnapshotConfig.RequireInitial, rpkiCfg.SnapshotConfig.StaleAfter, rpkiCfg.SnapshotConfig.ExpireAfter)
 		}
 		if glog.V(5) {
 			glog.Infof("initializing RPKI validator")
 		}
-		rpkiValidator, err = rpki.NewValidator(&rpkiCfg, statsSrv)
+		rpkiValidator, err = rpki.NewValidator(ctx, &rpkiCfg, statsSrv)
 		if err != nil {
 			glog.Errorf("failed to create RPKI validator: %v, rpki check will be disabled", err)
 			rpkiEnabled = false
@@ -280,19 +283,6 @@ func main() {
 			MsgChn:      make(chan *kafka_consumer.ObservedKafkaMessage, 1000),
 			ProcessFunc: processorFunc,
 		},
-	}
-	if rpkiEnabled && rpkiValidator != nil {
-		if glog.V(5) {
-			glog.Infof("starting RPKI validator manager")
-		}
-		err = rpkiValidator.Start(ctx)
-		if err != nil {
-			glog.Errorf("failed to start RPKI validator: %v", err)
-			os.Exit(1)
-		}
-		if glog.V(5) {
-			glog.Infof("RPKI validator manager started")
-		}
 	}
 	brokers := strings.Split(kafkaAddr, ",")
 	for _, broker := range brokers {
