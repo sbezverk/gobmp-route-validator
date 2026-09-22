@@ -10,7 +10,7 @@ These files use a small Routinator-style JSON shape with `metadata` and
 - `customer_in_providers.json`: the customer ASN intentionally appears in its
   own provider list.
 - `provider_as0_mixed.json`: provider `AS0` is intentionally mixed with a
-  nonzero provider ASN.
+  nonzero provider to verify that `AS0` is ignored during normalization.
 
 Expected union behavior from `valid_aspas.json`:
 

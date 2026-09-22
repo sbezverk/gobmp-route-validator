@@ -242,7 +242,6 @@ func TestDecodeRejectsInvalidFixtures(t *testing.T) {
 		"malformed_asn.json",
 		"empty_provider_list.json",
 		"customer_in_providers.json",
-		"provider_as0_mixed.json",
 	}
 
 	for _, name := range tests {
@@ -257,6 +256,30 @@ func TestDecodeRejectsInvalidFixtures(t *testing.T) {
 				t.Fatal("Decode() succeeded, want semantic validation error")
 			}
 		})
+	}
+}
+
+func TestDecodeIgnoresASZeroAlongsideProviders(t *testing.T) {
+	f, err := os.Open(fixturePath(t, "provider_as0_mixed.json"))
+	if err != nil {
+		t.Fatalf("failed to open fixture: %v", err)
+	}
+	defer f.Close()
+
+	store, _, err := (&Validator{}).Decode(context.Background(), f)
+	if err != nil {
+		t.Fatalf("Decode() error=%v", err)
+	}
+	if err := (&Validator{}).Check(context.Background(), store); err != nil {
+		t.Fatalf("Check() error=%v", err)
+	}
+
+	providers := store.ProvidersByCustomer[65009]
+	if _, ok := providers[0]; ok {
+		t.Fatalf("providers=%v, AS0 should be removed when nonzero providers exist", providers)
+	}
+	if _, ok := providers[65090]; !ok {
+		t.Fatalf("providers=%v, missing AS65090", providers)
 	}
 }
 

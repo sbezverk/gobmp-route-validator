@@ -309,9 +309,19 @@ func main() {
 			return topics
 		}(),
 	}
-	consumer, err := kafka_consumer.NewKafkaConsumer(ctx, "gobmp_route_validator", "gobmp_route_validator_group", &kafkaCfg)
+	consumer, err := kafka_consumer.NewKafkaConsumerWithOpts(
+		ctx,
+		"gobmp_route_validator",
+		"gobmp_route_validator_group",
+		&kafkaCfg,
+		kafka_consumer.WithMaxMessageAge(5*time.Minute))
 	if err != nil {
 		glog.Errorf("failed to create Kafka consumer: %v", err)
+		os.Exit(1)
+	}
+	kafkaStats := &kafkaStats{consumer: consumer, topics: consumer.GetTopics()}
+	if err := statsSrv.RegisterStatsProvider("kafka-consumer", kafkaStats); err != nil {
+		glog.Errorf("failed to register Kafka stats provider: %v", err)
 		os.Exit(1)
 	}
 	consumer.Start()
@@ -454,4 +464,42 @@ func process(ctx context.Context, batchCh <-chan []kafka_consumer.Message, msgCh
 			}
 		}
 	}
+}
+
+var _ statsserver.StatsProvider = &kafkaStats{}
+
+type kafkaStats struct {
+	topics   []kafka_consumer.TopicDescr
+	consumer kafka_consumer.KafkaConsumer
+}
+
+func (kc *kafkaStats) GetStatsJson() ([]byte, error) {
+	if kc == nil || len(kc.topics) == 0 {
+		return nil, fmt.Errorf("no topics available")
+	}
+
+	consumerStats := kc.consumer.GetConsumerStats()
+	topicStats := make(map[string]*kafka_consumer.KafkaTopicStats)
+	for _, topic := range kc.topics {
+		if stats, ok := kc.consumer.GetTopicStats(topic.Name); ok {
+			topicStats[topic.Name] = stats
+		}
+	}
+	bConsumer, err := json.Marshal(consumerStats)
+	if err != nil {
+		return nil, err
+	}
+	bTopic, err := json.Marshal(topicStats)
+	if err != nil {
+		return nil, err
+	}
+	b := struct {
+		Consumer json.RawMessage `json:"consumer"`
+		Topics   json.RawMessage `json:"topics"`
+	}{
+		Consumer: bConsumer,
+		Topics:   bTopic,
+	}
+
+	return json.Marshal(b)
 }

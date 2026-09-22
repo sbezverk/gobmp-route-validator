@@ -330,9 +330,6 @@ func (v *Validator) checkASPATable(ctx context.Context, store *ASPATable) error 
 			if pasn == casn {
 				return fmt.Errorf("aspa has customer ASN %d equal to provider ASN %d", casn, pasn)
 			}
-			if pasn == 0 && len(aspa.Providers) > 1 {
-				return fmt.Errorf("aspa has multiple providers, but one of them is ASN 0")
-			}
 		}
 		if aspa.TA == "" {
 			return fmt.Errorf("aspa is missing trust anchor")

@@ -6,7 +6,7 @@ require (
 	github.com/gaissmai/bart v0.28.1
 	github.com/golang/glog v1.2.5
 	github.com/sbezverk/gobmp v1.1.1-0.20260721202735-1c6d50c1fa8d
-	github.com/sbezverk/tools v0.0.0-20260720152906-3cbc3cf937a4
+	github.com/sbezverk/tools v0.0.0-20260922153605-7a526c92781c
 )
 
 require (
