@@ -1,0 +1,30 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "kafka_producer",
+    srcs = [
+        "config.go",
+        "kafka-publisher.go",
+        "tls.go",
+        "topics.go",
+    ],
+    importpath = "github.com/sbezverk/gobmp-route-validator/pkg/kafka_producer",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//internal/kafkaconfig",
+        "//pkg/common_types",
+        "//pkg/pub",
+        "@com_github_golang_glog//:glog",
+        "@com_github_ibm_sarama//:sarama",
+    ],
+)
+
+go_test(
+    name = "kafka_producer_test",
+    srcs = ["kafka_publisher_test.go"],
+    embed = [":kafka_producer"],
+    deps = [
+        "//pkg/common_types",
+        "@com_github_ibm_sarama//:sarama",
+    ],
+)

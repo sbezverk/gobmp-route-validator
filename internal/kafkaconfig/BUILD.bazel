@@ -1,0 +1,14 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "kafkaconfig",
+    srcs = ["brokers.go"],
+    importpath = "github.com/sbezverk/gobmp-route-validator/internal/kafkaconfig",
+    visibility = ["//pkg:__subpackages__"],
+)
+
+go_test(
+    name = "kafkaconfig_test",
+    srcs = ["brokers_test.go"],
+    embed = [":kafkaconfig"],
+)

@@ -1,0 +1,21 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "unicast_ip",
+    srcs = ["unicast_ip.go"],
+    importpath = "github.com/sbezverk/gobmp-route-validator/pkg/afisafi_processor/unicast_ip",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pkg/afisafi_processor",
+        "//pkg/common_types",
+        "@com_github_golang_glog//:glog",
+        "@com_github_sbezverk_gobmp//pkg/message",
+    ],
+)
+
+go_test(
+    name = "unicast_ip_test",
+    srcs = ["unicast_ip_test.go"],
+    embed = [":unicast_ip"],
+    deps = ["//pkg/common_types"],
+)

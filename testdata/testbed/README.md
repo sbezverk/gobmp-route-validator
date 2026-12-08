@@ -9,15 +9,17 @@ bgpinjector -> xrd -> gobmp -> kafka -> gobmp-route-validator
 
 ## Supported Profile
 
-Use the single-VM profile for constrained or normal lab VMs:
+Run the single-VM profile on a Linux lab VM:
 
 ```sh
-export TESTBED_DIR=build/testbed
+export TESTBED_DIR=testdata/testbed
 docker compose -f "${TESTBED_DIR}/docker-compose-single-vm.yml" up -d --wait
 ```
 
-The profile includes Kafka topic initialization, resource caps, cheap
-healthchecks, safe bgpinjector defaults, and XRd host preparation.
+The profile includes four Kafka brokers, Kafka topic initialization, and XRd
+host preparation. The Compose CPU, memory, swap, and PID caps, custom JVM heap
+sizes, and short Kafka retention and segment overrides are commented out.
+Uncomment the settings in the Compose file to apply them on a constrained VM.
 
 ## Host Prep
 
@@ -45,7 +47,7 @@ docker compose -f "${TESTBED_DIR}/docker-compose-single-vm.yml" up -d --wait
 The validator consumes Kafka from:
 
 ```text
-kafka-1:9091,kafka-2:9092,kafka-3:9093
+kafka-1:9091,kafka-2:9092,kafka-3:9093,kafka-4:9094
 ```
 
 The bgpinjector API is exposed on:
@@ -69,7 +71,9 @@ unattended `docker compose up -d`:
   reboot.
 - bgpinjector starts with `BGPINJECTOR_INGRESS_TYPE=none`, so no external RIS
   Live feed is consumed unless explicitly requested.
-- bgpinjector defaults to `BGPINJECTOR_RATE=500`.
+- The Compose `--rate` override is commented out, so bgpinjector uses its
+  built-in pacing. To set a different rate, uncomment the `--rate` entry in
+  the Compose file and set `BGPINJECTOR_RATE`.
 - bgpinjector publishes its API on `BGPINJECTOR_API_PORT=18080` by default to
   avoid proxy-prone ports.
 - gobmp-route-validator publishes its stats API on
@@ -90,7 +94,6 @@ HTTPS_PROXY=http://proxy.example.com:8080 \
 http_proxy=http://proxy.example.com:8080 \
 https_proxy=http://proxy.example.com:8080 \
 BGPINJECTOR_INGRESS_TYPE=rislive \
-BGPINJECTOR_RATE=1000 \
 docker compose -f "${TESTBED_DIR}/docker-compose-single-vm.yml" up -d bgpinjector
 ```
 
@@ -117,17 +120,20 @@ host sysctls were missing, rerun host prep and restart just XRd.
 
 The compose file exposes these image overrides:
 
-- `GOBMP_IMAGE=docker.io/sbezverk/gobmp:latest`
-- `BGPINJECTOR_IMAGE=docker.io/sbezverk/bgpinjector:latest`
-- `VALIDATOR_IMAGE=docker.io/sbezverk/gobmp-route-validator:latest`
+- `XR_IMAGE=ghcr.io/sbezverk/xrd-control-plane:26.4.1`
+- `GOBMP_IMAGE=ghcr.io/sbezverk/gobmp:latest`
+- `BGPINJECTOR_IMAGE=ghcr.io/sbezverk/bgpinjector:0.4.0`
+- `VALIDATOR_IMAGE=ghcr.io/sbezverk/gobmp-route-validator:testbed`
 
-Kafka topics are created by the `kafka-init` one-shot service before GoBMP and
-the validator start.
+The `kafka-init` one-shot service creates topics before GoBMP and the validator
+start. New topics default to a replication factor of one for throughput on a
+single VM. Set `KAFKA_TOPIC_REPLICATION_FACTOR=4` before first startup to use the
+reference testbed's replication factor for GoBMP topics.
 
 Override any image at runtime, for example:
 
 ```sh
-VALIDATOR_IMAGE=docker.io/sbezverk/gobmp-route-validator:production \
+VALIDATOR_IMAGE=ghcr.io/sbezverk/gobmp-route-validator:production \
 docker compose -f "${TESTBED_DIR}/docker-compose-single-vm.yml" up -d
 ```
 
@@ -135,7 +141,7 @@ For local validator image testing, build and load the image with Bazel first:
 
 ```sh
 bazel run //cmd:load_linux_amd64
-VALIDATOR_IMAGE=gobmp-route-validator:testbed \
+VALIDATOR_IMAGE=ghcr.io/sbezverk/gobmp-route-validator:testbed \
 docker compose -f "${TESTBED_DIR}/docker-compose-single-vm.yml" up -d --pull never
 ```
 

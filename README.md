@@ -211,5 +211,5 @@ the validator, and exposed APIs:
 - `bgpinjector`: `http://127.0.0.1:18080`
 - Validator statistics: `http://127.0.0.1:18081`
 
-See [build/testbed/README.md](build/testbed/README.md) for host preparation,
+See [testdata/testbed/README.md](testdata/testbed/README.md) for host preparation,
 startup, RIS Live opt-in, image overrides, and shutdown instructions.

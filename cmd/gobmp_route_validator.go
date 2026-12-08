@@ -2,10 +2,8 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
-	"net"
 	"os"
 	"strings"
 	"time"
@@ -14,14 +12,16 @@ import (
 	"github.com/sbezverk/tools"
 	statsserver "github.com/sbezverk/tools/stats_server"
 
+	afisafiprocessor "github.com/sbezverk/gobmp-route-validator/pkg/afisafi_processor"
+	unicastip "github.com/sbezverk/gobmp-route-validator/pkg/afisafi_processor/unicast_ip"
 	"github.com/sbezverk/gobmp-route-validator/pkg/aspa"
 	commontypes "github.com/sbezverk/gobmp-route-validator/pkg/common_types"
+	"github.com/sbezverk/gobmp-route-validator/pkg/kafka_consumer"
+	"github.com/sbezverk/gobmp-route-validator/pkg/kafka_producer"
 	"github.com/sbezverk/gobmp-route-validator/pkg/rpki"
 	"github.com/sbezverk/gobmp-route-validator/pkg/snapshot"
 	"github.com/sbezverk/gobmp-route-validator/pkg/validator"
 	gobmptopics "github.com/sbezverk/gobmp/pkg/kafka"
-	gobmpmessage "github.com/sbezverk/gobmp/pkg/message"
-	"github.com/sbezverk/tools/kafka_consumer"
 )
 
 var (
@@ -46,75 +46,6 @@ func init() {
 	flag.IntVar(&syntheticAS, "synthetic-as", 0, "Synthetic AS number (default: 0)")
 	flag.BoolVar(&isSyntheticSrc, "synthetic-src", false, "Enable synthetic source (default: false), when true then bgp updates are received from a non direct bgp source, example from bgpinjector")
 	flag.StringVar(&peerRole, "peer-role", "unknown", "Peer role (default: unknown), used to specify the role of the BGP peer, accepted values are: `customer`, `provider`, `peer`, `routeserver`, `routeserverclient`, `complex`")
-}
-
-func tempProcFunc(ctx context.Context, msgChan <-chan *kafka_consumer.ObservedKafkaMessage, validators []validator.RouteValidator) {
-	for {
-		select {
-		case <-ctx.Done():
-			glog.Info("shutdown signal received")
-			return
-		case msg, ok := <-msgChan:
-			if !ok {
-				glog.Info("message channel closed")
-				return
-			}
-			m := &gobmpmessage.UnicastPrefix{}
-			if err := json.Unmarshal(msg.Raw, m); err != nil {
-				glog.Errorf("failed to unmarshal message from topic %s: %v", msg.Topic, err)
-				continue
-			}
-			if m.Action == "add" {
-				if m.Prefix == "" {
-					continue
-				}
-				if m.BaseAttributes == nil {
-					continue
-				}
-				route := &commontypes.RouteToInspect{
-					Action:         m.Action,
-					Prefix:         m.Prefix,
-					PrefixLen:      int(m.PrefixLen),
-					IsIPv4:         m.IsIPv4,
-					OriginAS:       m.OriginAS,
-					ASPath:         m.BaseAttributes.ASPath,
-					ASPathSegments: m.BaseAttributes.ASPathSegments,
-					PeerASN:        m.PeerASN,
-					PeerIP:         net.ParseIP(m.PeerIP),
-					PeerType:       m.PeerType,
-					BMPSourceIP:    net.ParseIP(m.RouterIP),
-					PathID:         m.PathID,
-					Timestamp:      routeTimestamp(m.Timestamp, msg.Timestamp),
-				}
-				env := &commontypes.InspectionEnvelope{
-					Topic:     msg.Topic,
-					Partition: msg.Partition,
-					Offset:    msg.Offset,
-					Raw:       msg.Raw,
-					Route:     route,
-				}
-				if glog.V(9) {
-					glog.Infof("Received message from topic %s: %+v", msg.Topic, env.Route)
-				}
-				for _, validator := range validators {
-					if validator != nil {
-						result := validator.Validate(ctx, route)
-						if result.State == "invalid" || result.State == "error" {
-							glog.Warningf("calling %s validator for route: %+v, result: %+v", validator.Name(), route, result)
-						} else if result.State != "valid" && result.State != "not_found" {
-							if glog.V(5) && result.Reason != aspa.ValidationReasonNoAttestation && result.Reason != aspa.ValidationReasonRoleRequired {
-								glog.Infof("calling %s validator for route: %+v, result: %+v", validator.Name(), route, result)
-							}
-						} else {
-							if glog.V(9) {
-								glog.Infof("calling %s validator for route: %+v, result: %+v", validator.Name(), route, result)
-							}
-						}
-					}
-				}
-			}
-		}
-	}
 }
 
 func main() {
@@ -159,6 +90,10 @@ func main() {
 	if glog.V(5) {
 		glog.Infof("stats server started: address=%s", statsSrv.Addr())
 	}
+
+	afisafiProcessor := make(afisafiprocessor.AfiSafiProcessorRegistryType)
+	afisafiProcessor[gobmptopics.UnicastMessageV4Topic] = &unicastip.UnicastIPProcessor{}
+	afisafiProcessor[gobmptopics.UnicastMessageV6Topic] = &unicastip.UnicastIPProcessor{}
 
 	var rpkiValidator *rpki.Validator
 	var aspaValidator *aspa.Validator
@@ -265,79 +200,65 @@ func main() {
 		}
 	}
 
-	processorFunc := func(
-		ctx context.Context,
-		msgChan <-chan *kafka_consumer.ObservedKafkaMessage,
-	) {
-		tempProcFunc(ctx, msgChan, validators)
+	topicsMap, err := buildTopicRoutes("", "", []string{
+		gobmptopics.UnicastMessageV4Topic,
+		gobmptopics.UnicastMessageV6Topic,
+		gobmptopics.L3vpnMessageV4Topic,
+		gobmptopics.L3vpnMessageV6Topic,
+	})
+	if err != nil {
+		glog.Errorf("failed to build topic routes: %v", err)
+		os.Exit(1)
 	}
+	pub, err := kafka_producer.NewKafkaPublisher(ctx, &kafka_producer.Config{ServerAddress: kafkaAddr}, topicsMap)
+	if err != nil {
+		glog.Errorf("failed to create Kafka publisher: %v", err)
+		os.Exit(1)
+	}
+	_ = pub.Start()
 
-	topicProcessors := []commontypes.TopicProcessor{
-		{
-			TopicName:   gobmptopics.UnicastMessageV4Topic,
-			MsgChn:      make(chan *kafka_consumer.ObservedKafkaMessage, 1000),
-			ProcessFunc: processorFunc,
-		},
-		{
-			TopicName:   gobmptopics.UnicastMessageV6Topic,
-			MsgChn:      make(chan *kafka_consumer.ObservedKafkaMessage, 1000),
-			ProcessFunc: processorFunc,
-		},
-	}
-	brokers := strings.Split(kafkaAddr, ",")
-	for _, broker := range brokers {
-		_, kPort, err := net.SplitHostPort(broker)
-		if err != nil {
-			glog.Errorf("Invalid Kafka broker address %q (expected host:port): %v", broker, err)
-			os.Exit(1)
+	var handler validator.Handler
+	handler = func(ctx context.Context, env *commontypes.InspectionEnvelope, complete func(error), metadata map[string]any) error {
+		event := &commontypes.ValidationEvent{
+			Route:    env.Route,
+			Raw:      env.Raw,
+			Outcome:  []*commontypes.ValidationOutcome{},
+			Metadata: metadata,
 		}
-		if kPort == "" || kPort == "0" {
-			glog.Errorf("Invalid Kafka port in address %q", broker)
-			os.Exit(1)
-		}
-	}
-
-	// Start Kafka consumer - this will start reading from topics and writing to BatchChannels.
-	kafkaCfg := kafka_consumer.KafkaConsumerConfig{
-		Brokers:        brokers,
-		ConsumerGroups: []string{"gobmp_route_validator"},
-		Topics: func() []string {
-			topics := make([]string, len(topicProcessors))
-			for i, tp := range topicProcessors {
-				topics[i] = tp.TopicName
+		for _, v := range validators {
+			if v != nil {
+				outcome := v.Validate(ctx, env.Route)
+				event.Outcome = append(event.Outcome, &outcome)
+				if outcome.Error != nil {
+					break
+				}
 			}
-			return topics
-		}(),
+		}
+		if pub == nil {
+			complete(nil)
+			return nil
+		}
+		return pub.Enqueue(ctx, event, complete)
 	}
-	consumer, err := kafka_consumer.NewKafkaConsumerWithOpts(
+
+	bmpConsumer, err := kafka_consumer.NewKafkaConsumer(
 		ctx,
-		"gobmp_route_validator",
-		"gobmp_route_validator_group",
-		&kafkaCfg,
-		kafka_consumer.WithMaxMessageAge(5*time.Minute))
+		kafkaAddr,
+		afisafiProcessor,
+		statsSrv,
+		handler,
+	)
 	if err != nil {
 		glog.Errorf("failed to create Kafka consumer: %v", err)
 		os.Exit(1)
 	}
-	kafkaStats := &kafkaStats{consumer: consumer, topics: consumer.GetTopics()}
-	if err := statsSrv.RegisterStatsProvider("kafka-consumer", kafkaStats); err != nil {
-		glog.Errorf("failed to register Kafka stats provider: %v", err)
-		os.Exit(1)
-	}
-	consumer.Start()
-	errCh := make(chan error, len(topicProcessors)) // Buffer for errors from all topic processors
-	topicsDescr := consumer.GetTopics()
-
-	for i, tp := range topicProcessors {
-		go tp.ProcessFunc(ctx, tp.MsgChn)
-		go process(ctx, topicsDescr[i].BatchChannel, tp.MsgChn, errCh)
-	}
+	bmpConsumer.Start()
 	// Wait for shutdown signal
 	done := false
 	for !done {
 		select {
-		case err := <-errCh:
-			glog.Errorf("Error from topic processor: %v", err)
+		case err := <-bmpConsumer.GetErrC():
+			glog.Errorf("Error from consumer: %v", err)
 		case err := <-statsSrvErrCh:
 			if err != nil {
 				glog.Errorf("stats server stopped with error: %v", err)
@@ -350,9 +271,10 @@ func main() {
 			done = true
 		}
 	}
-	// Graceful shutdown: stop Kafka first, then let processors exit through context cancellation.
+	// Graceful shutdown: stop consumer first, then let processors exit through context cancellation.
 	glog.Info("Shutdown signal received, stopping Kafka consumer...")
-	consumer.Stop()
+	bmpConsumer.Stop()
+	pub.Stop()
 	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelShutdown()
 	if err := statsSrv.Shutdown(shutdownCtx); err != nil {
@@ -373,19 +295,6 @@ func splitCSV(raw string) []string {
 	}
 
 	return out
-}
-
-func routeTimestamp(raw string, fallback time.Time) time.Time {
-	if raw == "" {
-		return fallback
-	}
-	ts, err := time.Parse(time.RFC3339Nano, raw)
-	if err != nil {
-		glog.Warningf("failed to parse route timestamp %q: %v", raw, err)
-		return fallback
-	}
-
-	return ts.UTC()
 }
 
 func startStatsServer(ctx context.Context, statsSrv statsserver.StatsServer) (<-chan error, error) {
@@ -413,93 +322,20 @@ func startStatsServer(ctx context.Context, statsSrv statsserver.StatsServer) (<-
 	}
 }
 
-func process(ctx context.Context, batchCh <-chan []kafka_consumer.Message, msgCh chan<- *kafka_consumer.ObservedKafkaMessage, errCh chan<- error) {
-	for {
-		select {
-		case <-ctx.Done():
-			glog.Info("shutdown signal received")
-			return
+func buildTopicRoutes(inPrefix, outPrefix string, gobmpTopics []string) (map[string]string, error) {
+	const parsedNamespace = "gobmp.parsed."
 
-		case batch, ok := <-batchCh:
-			if !ok {
-				glog.Info("batch channel closed")
-				select {
-				case errCh <- fmt.Errorf("batch channel closed"):
-				case <-ctx.Done():
-				}
-				return
-			}
-
-			// Process each message individually so validation can acknowledge per message.
-			for _, msg := range batch {
-				if len(msg.Msg.Value) == 0 {
-					msg.AckCh <- fmt.Errorf("empty message value") // Acknowledge message even if we fail to process it to avoid blocking the consumer
-					select {
-					case errCh <- fmt.Errorf("empty message value"):
-					case <-ctx.Done():
-						return
-					}
-					continue
-				}
-				ts := msg.Msg.Timestamp
-				if ts.IsZero() {
-					ts = time.Now()
-				}
-				select {
-				case msgCh <- &kafka_consumer.ObservedKafkaMessage{
-					Topic:     msg.Msg.Topic,
-					Partition: msg.Msg.Partition,
-					Offset:    msg.Msg.Offset,
-					Timestamp: ts.UTC(),
-					Raw:       msg.Msg.Value,
-				}:
-					select {
-					case msg.AckCh <- nil: // Acknowledge message after sending to msgCh
-					case <-ctx.Done():
-						return
-					}
-				case <-ctx.Done():
-					return
-				}
-			}
+	routes := make(map[string]string, len(gobmpTopics))
+	for _, topic := range gobmpTopics {
+		suffix, ok := strings.CutPrefix(topic, parsedNamespace)
+		if !ok || suffix == "" {
+			return nil, fmt.Errorf("invalid GoBMP parsed topic %q", topic)
 		}
-	}
-}
 
-var _ statsserver.StatsProvider = &kafkaStats{}
-
-type kafkaStats struct {
-	topics   []kafka_consumer.TopicDescr
-	consumer kafka_consumer.KafkaConsumer
-}
-
-func (kc *kafkaStats) GetStatsJson() ([]byte, error) {
-	if kc == nil || len(kc.topics) == 0 {
-		return nil, fmt.Errorf("no topics available")
+		input := kafka_producer.WithTopicPrefix(inPrefix, topic)
+		output := kafka_producer.WithTopicPrefix(outPrefix, "gobmp.validated."+suffix)
+		routes[input] = output
 	}
 
-	consumerStats := kc.consumer.GetConsumerStats()
-	topicStats := make(map[string]*kafka_consumer.KafkaTopicStats)
-	for _, topic := range kc.topics {
-		if stats, ok := kc.consumer.GetTopicStats(topic.Name); ok {
-			topicStats[topic.Name] = stats
-		}
-	}
-	bConsumer, err := json.Marshal(consumerStats)
-	if err != nil {
-		return nil, err
-	}
-	bTopic, err := json.Marshal(topicStats)
-	if err != nil {
-		return nil, err
-	}
-	b := struct {
-		Consumer json.RawMessage `json:"consumer"`
-		Topics   json.RawMessage `json:"topics"`
-	}{
-		Consumer: bConsumer,
-		Topics:   bTopic,
-	}
-
-	return json.Marshal(b)
+	return routes, nil
 }

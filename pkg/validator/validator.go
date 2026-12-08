@@ -10,7 +10,7 @@ import (
 
 type RouteValidator interface {
 	Name() string
-	Validate(ctx context.Context, route *commontypes.RouteToInspect) ValidationOutcome
+	Validate(ctx context.Context, route *commontypes.RouteToInspect) commontypes.ValidationOutcome
 }
 
 type RPKIRouteValidator struct {
@@ -21,16 +21,16 @@ func (v *RPKIRouteValidator) Name() string {
 	return "rpki"
 }
 
-func (v *RPKIRouteValidator) Validate(ctx context.Context, route *commontypes.RouteToInspect) ValidationOutcome {
+func (v *RPKIRouteValidator) Validate(ctx context.Context, route *commontypes.RouteToInspect) commontypes.ValidationOutcome {
 	if v == nil || v.Validator == nil {
-		return ValidationOutcome{
+		return commontypes.ValidationOutcome{
 			Validator: "rpki",
 			State:     "error",
 			Reason:    "validator is nil",
 		}
 	}
 	if route == nil {
-		return ValidationOutcome{
+		return commontypes.ValidationOutcome{
 			Validator: "rpki",
 			State:     "error",
 			Reason:    "route is nil",
@@ -53,16 +53,16 @@ func (v *ASPARouteValidator) Name() string {
 	return "aspa"
 }
 
-func (v *ASPARouteValidator) Validate(ctx context.Context, route *commontypes.RouteToInspect) ValidationOutcome {
+func (v *ASPARouteValidator) Validate(ctx context.Context, route *commontypes.RouteToInspect) commontypes.ValidationOutcome {
 	if v == nil || v.Validator == nil {
-		return ValidationOutcome{
+		return commontypes.ValidationOutcome{
 			Validator: "aspa",
 			State:     "error",
 			Reason:    "validator is nil",
 		}
 	}
 	if route == nil {
-		return ValidationOutcome{
+		return commontypes.ValidationOutcome{
 			Validator: "aspa",
 			State:     "error",
 			Reason:    "route is nil",
@@ -81,16 +81,8 @@ func (v *ASPARouteValidator) Validate(ctx context.Context, route *commontypes.Ro
 	return mapASPAResult(result, err)
 }
 
-type ValidationOutcome struct {
-	Validator string
-	State     string                       // valid, invalid, not_found, unavailable, error
-	Reason    commontypes.ValidationReason // invalid_asn, invalid_length, aspa_provider_invalid, etc.
-	Error     error
-	Details   any // optional typed/detail payload
-}
-
-func mapRPKIResult(result rpki.ValidationResult, err error) ValidationOutcome {
-	outcome := ValidationOutcome{
+func mapRPKIResult(result rpki.ValidationResult, err error) commontypes.ValidationOutcome {
+	outcome := commontypes.ValidationOutcome{
 		Validator: "rpki",
 		State:     result.State.String(),
 		Reason:    result.Reason,
@@ -100,8 +92,8 @@ func mapRPKIResult(result rpki.ValidationResult, err error) ValidationOutcome {
 	return outcome
 }
 
-func mapASPAResult(result aspa.ValidationResult, err error) ValidationOutcome {
-	outcome := ValidationOutcome{
+func mapASPAResult(result aspa.ValidationResult, err error) commontypes.ValidationOutcome {
+	outcome := commontypes.ValidationOutcome{
 		Validator: "aspa",
 		State:     result.State.String(),
 		Reason:    result.Reason,
@@ -110,3 +102,5 @@ func mapASPAResult(result aspa.ValidationResult, err error) ValidationOutcome {
 	}
 	return outcome
 }
+
+type Handler func(ctx context.Context, event *commontypes.InspectionEnvelope, complete func(error), metadata map[string]any) error
