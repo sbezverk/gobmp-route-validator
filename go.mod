@@ -3,14 +3,14 @@ module github.com/sbezverk/gobmp-route-validator
 go 1.25.9
 
 require (
+	github.com/IBM/sarama v1.60.0
 	github.com/gaissmai/bart v0.28.1
 	github.com/golang/glog v1.2.5
 	github.com/sbezverk/gobmp v1.1.1-0.20260721202735-1c6d50c1fa8d
-	github.com/sbezverk/tools v0.0.0-20260922153605-7a526c92781c
+	github.com/sbezverk/tools v0.0.0-20261209083649-3111c336eb50
 )
 
 require (
-	github.com/IBM/sarama v1.60.0 // indirect
 	github.com/davecgh/go-spew v1.1.1 // indirect
 	github.com/eapache/go-resiliency v1.7.0 // indirect
 	github.com/hashicorp/go-uuid v1.0.3 // indirect

@@ -4,7 +4,7 @@
 
 set -euo pipefail
 
-BOOTSTRAP_SERVERS="${BOOTSTRAP_SERVERS:-kafka-1:9091,kafka-2:9092,kafka-3:9093}"
+BOOTSTRAP_SERVERS="${BOOTSTRAP_SERVERS:-kafka-1:9091,kafka-2:9092,kafka-3:9093,kafka-4:9094}"
 GOBMP_TOPICS="${GOBMP_TOPICS:?GOBMP_TOPICS must be set}"
 
 until kafka-broker-api-versions --bootstrap-server "${BOOTSTRAP_SERVERS}" >/dev/null 2>&1; do

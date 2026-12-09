@@ -1,4 +1,4 @@
-load("@rules_go//go:def.bzl", "go_binary", "go_library")
+load("@rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
 load("@rules_oci//oci:defs.bzl", "oci_image", "oci_image_index", "oci_load", "oci_push")
 load("@rules_pkg//:pkg.bzl", "pkg_tar")
 
@@ -8,19 +8,27 @@ go_library(
     importpath = "github.com/sbezverk/gobmp-route-validator/cmd",
     visibility = ["//visibility:private"],
     deps = [
-        "//pkg/common_types",
-        "//pkg/rpki",
+        "//pkg/afisafi_processor",
+        "//pkg/afisafi_processor/unicast_ip",
         "//pkg/aspa",
-        "//pkg/validator",
+        "//pkg/common_types",
+        "//pkg/kafka_consumer",
+        "//pkg/kafka_producer",
+        "//pkg/rpki",
         "//pkg/snapshot",
+        "//pkg/validator",
         "@com_github_golang_glog//:glog",
-        "@com_github_sbezverk_gobmp//pkg/bgp",
         "@com_github_sbezverk_gobmp//pkg/kafka",
-        "@com_github_sbezverk_gobmp//pkg/message",
         "@com_github_sbezverk_tools//:tools",
-        "@com_github_sbezverk_tools//kafka_consumer",
         "@com_github_sbezverk_tools//stats_server",
     ],
+)
+
+go_test(
+    name = "cmd_test",
+    srcs = ["gobmp_route_validator_test.go"],
+    embed = [":cmd_lib"],
+    deps = ["@com_github_sbezverk_gobmp//pkg/kafka"],
 )
 
 go_binary(
@@ -155,8 +163,8 @@ oci_load(
     image = ":image_linux_amd64",
     repo_tags = [
         "gobmp-route-validator:testbed",
-        "sbezverk/gobmp-route-validator:testbed",
-        "sbezverk/gobmp-route-validator:latest",
+        "ghcr.io/sbezverk/gobmp-route-validator:testbed",
+        "ghcr.io/sbezverk/gobmp-route-validator:latest",
     ],
 )
 
@@ -165,8 +173,8 @@ oci_load(
     image = ":image_linux_arm64",
     repo_tags = [
         "gobmp-route-validator:testbed",
-        "sbezverk/gobmp-route-validator:testbed",
-        "sbezverk/gobmp-route-validator:latest",
+        "ghcr.io/sbezverk/gobmp-route-validator:testbed",
+        "ghcr.io/sbezverk/gobmp-route-validator:latest",
     ],
 )
 
@@ -175,7 +183,7 @@ oci_load(
     image = ":image_prod_linux_amd64",
     repo_tags = [
         "gobmp-route-validator:production",
-        "sbezverk/gobmp-route-validator:production",
+        "ghcr.io/sbezverk/gobmp-route-validator:production",
     ],
 )
 
@@ -184,7 +192,7 @@ oci_load(
     image = ":image_prod_linux_arm64",
     repo_tags = [
         "gobmp-route-validator:production",
-        "sbezverk/gobmp-route-validator:production",
+        "ghcr.io/sbezverk/gobmp-route-validator:production",
     ],
 )
 
@@ -194,14 +202,14 @@ oci_load(
 oci_push(
     name = "push",
     image = ":image_index",
-    repository = "index.docker.io/sbezverk/gobmp-route-validator",
+    repository = "ghcr.io/sbezverk/gobmp-route-validator",
 )
 
 oci_push(
     name = "push_latest",
     image = ":image_index",
     remote_tags = ["latest"],
-    repository = "index.docker.io/sbezverk/gobmp-route-validator",
+    repository = "ghcr.io/sbezverk/gobmp-route-validator",
 )
 
 # Production image push target. This uses stripped binaries.
@@ -210,12 +218,12 @@ oci_push(
 oci_push(
     name = "push_prod",
     image = ":image_prod_index",
-    repository = "index.docker.io/sbezverk/gobmp-route-validator",
+    repository = "ghcr.io/sbezverk/gobmp-route-validator",
 )
 
 oci_push(
     name = "push_prod_latest",
     image = ":image_prod_index",
     remote_tags = ["production"],
-    repository = "index.docker.io/sbezverk/gobmp-route-validator",
+    repository = "ghcr.io/sbezverk/gobmp-route-validator",
 )

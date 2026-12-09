@@ -1,0 +1,8 @@
+load("@rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "consumer",
+    srcs = ["consumer.go"],
+    importpath = "github.com/sbezverk/gobmp-route-validator/pkg/consumer",
+    visibility = ["//visibility:public"],
+)

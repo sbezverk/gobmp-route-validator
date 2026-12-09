@@ -2,7 +2,7 @@ load("@rules_go//go:def.bzl", "go_library")
 
 go_library(
     name = "common_types",
-    srcs = ["message_types.go"],
+    srcs = ["message_types.go", "errors.go"],
     importpath = "github.com/sbezverk/gobmp-route-validator/pkg/common_types",
     visibility = ["//visibility:public"],
     deps = [

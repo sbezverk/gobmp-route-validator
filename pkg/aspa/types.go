@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -144,8 +144,8 @@ type Route struct {
 	ASPath         []uint32
 	ASPathSegments []bgp.ASPathSegment
 	PeerASN        uint32
-	PeerIP         net.IP
-	BMPSourceIP    net.IP
+	PeerIP         netip.Addr
+	BMPSourceIP    netip.Addr
 	PeerRole       PeerRole
 	RouteSource    RouteSource
 	Timestamp      time.Time

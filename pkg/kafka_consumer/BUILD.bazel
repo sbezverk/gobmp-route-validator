@@ -1,0 +1,32 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "kafka_consumer",
+    srcs = ["kafka_consumer.go"],
+    importpath = "github.com/sbezverk/gobmp-route-validator/pkg/kafka_consumer",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//internal/kafkaconfig",
+        "//pkg/afisafi_processor",
+        "//pkg/common_types",
+        "//pkg/consumer",
+        "//pkg/validator",
+        "@com_github_golang_glog//:glog",
+        "@com_github_sbezverk_gobmp//pkg/kafka",
+        "@com_github_sbezverk_tools//kafka_consumer",
+        "@com_github_sbezverk_tools//stats_server",
+    ],
+)
+
+go_test(
+    name = "kafka_consumer_test",
+    srcs = ["kafka_consumer_test.go"],
+    embed = [":kafka_consumer"],
+    deps = [
+        "//pkg/afisafi_processor",
+        "//pkg/common_types",
+        "@com_github_ibm_sarama//:sarama",
+        "@com_github_sbezverk_gobmp//pkg/kafka",
+        "@com_github_sbezverk_tools//kafka_consumer",
+    ],
+)

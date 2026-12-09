@@ -1,7 +1,8 @@
 # gobmp-route-validator
 
-`gobmp-route-validator` consumes normalized GoBMP unicast-prefix messages from
-Kafka and validates routes using locally installed RPKI and ASPA snapshots.
+`gobmp-route-validator` consumes GoBMP unicast-prefix messages from Kafka,
+validates route announcements against RPKI and ASPA snapshots, and publishes
+the results to Kafka.
 
 The application currently provides:
 
@@ -16,19 +17,33 @@ The application currently provides:
 ## Data Flow
 
 ```text
-BGP speaker -> GoBMP -> Kafka -> gobmp-route-validator
-                                   |-- RPKI origin validation
-                                   |-- ASPA path validation
-                                   `-- HTTP statistics
+BGP speaker -> GoBMP -> Kafka input -> gobmp-route-validator -> Kafka output
+                                             |
+                                             +-> HTTP statistics
 ```
 
-With GoBMP `splitAF` enabled, the validator consumes:
+Run GoBMP with `--split-af=true` to produce the input topics the validator uses.
 
-- `gobmp.parsed.unicast_prefix_v4`
-- `gobmp.parsed.unicast_prefix_v6`
+| Input | Output |
+| --- | --- |
+| `gobmp.parsed.unicast_prefix_v4` | `gobmp.validated.unicast_prefix_v4` |
+| `gobmp.parsed.unicast_prefix_v6` | `gobmp.validated.unicast_prefix_v6` |
 
 These topics include IPv4/IPv6 unicast and labeled-unicast routes published by
 GoBMP.
+
+The validator publishes announcements with the attributes needed for inspection.
+Withdrawals and other non-announcement events are skipped and acknowledged.
+Each output is a JSON object with `Route` (including action and timestamp),
+`Outcome` (the validation results), `Raw` (the original GoBMP JSON object),
+and `Metadata` (the input topic, partition, and offset). The Kafka message key
+is `<input-topic>::<partition>::<offset>`.
+
+The consumer advances offsets in input order per partition after successful
+publishing or an intentional skip. A terminal publish failure leaves that offset
+uncommitted and can stall its partition until a restart or rebalance. Kafka can
+then replay retained input from the last committed offset, which can produce
+duplicates. The validator applies no additional message-age cutoff.
 
 ## Validators
 
@@ -65,17 +80,12 @@ For RIS Live routes passed through `bgpinjector`, enable synthetic-source mode
 and provide the synthetic ASN. The validator removes that leading ASN before
 performing ASPA validation.
 
-Implementation details and remaining work are tracked in:
-
-- [RPKI implementation plan](docs/rpki-validator-implementation-plan.md)
-- [ASPA implementation plan](docs/aspa-validator-implementation-plan.md)
-
 ## Snapshot Lifecycle
 
-RPKI and ASPA use the generic snapshot manager in `pkg/snapshot`. Each candidate
-snapshot is downloaded or read from a local file, decoded by its validator,
-checked, and promoted only after all steps succeed. Readers continue using the
-previous installed snapshot if a refresh candidate fails.
+RPKI and ASPA use the generic snapshot manager in `pkg/snapshot`. The command
+fetches both snapshot types over HTTP and uses local cache files. Each candidate
+is decoded, checked, and promoted only after all steps succeed. A failed refresh
+leaves the previous snapshot available until it expires.
 
 Snapshot states are:
 
@@ -90,30 +100,38 @@ load.
 
 ## Run
 
-Build and run the host binary:
+The validator consumes and publishes on the cluster passed to `-kafka`. Use
+broker addresses and advertised listeners reachable from the validator. The
+command uses plaintext Kafka and needs permission to consume the input topics,
+write the output topics, and create any missing output topics. The publisher
+also prepares `gobmp.validated.l3vpn_v4` and `gobmp.validated.l3vpn_v6`. The
+consumer subscribes only to the unicast inputs. Newly created topics use one
+partition, one replica, and 15 minutes of retention. Existing topic settings
+are preserved.
+
+Build and run against a Kafka broker reachable at `127.0.0.1:9092`:
 
 ```bash
 bazel run //cmd:cmd -- \
   -kafka=127.0.0.1:9092 \
-  -stats=:8080 \
-  -rpki=true \
-  -aspa=true \
-  -peer-role=unknown \
+  -stats=127.0.0.1:8080 \
   -v=5
 ```
 
-Important flags:
+Set `-kafka` to the bootstrap addresses for your cluster. The
+[single-VM testbed](testdata/testbed/README.md) provides a complete lab setup.
+To print the command's help, run `bazel run //cmd:cmd -- -h`.
 
 | Flag | Default | Description |
 | --- | --- | --- |
 | `-kafka` | `127.0.0.1:9092` | Comma-separated Kafka brokers. |
 | `-rpki` | `true` | Enable RPKI origin validation. |
 | `-aspa` | `true` | Enable ASPA path validation. |
-| `-aspa-url` | Routinator endpoint | Comma-separated ASPA JSON URLs. |
+| `-aspa-url` | `https://rpki-validator.ripe.net/json?exclude=routeOrigins&exclude=routerKeys` | Comma-separated Routinator ASPA JSON URLs. Quote values that contain shell metacharacters. |
 | `-stats` | `:8080` | Statistics server listen address. |
-| `-peer-role` | `unknown` | `customer`, `provider`, `peer`, `routeserver`, `routeserverclient`, `complex`, or `unknown`. |
-| `-synthetic-src` | `false` | Treat the first AS in the path as a synthetic source ASN. |
-| `-synthetic-as` | `0` | Synthetic ASN; required when `-synthetic-src=true`. |
+| `-peer-role` | `unknown` | ASPA peer role. Use `customer`, `provider`, `peer`, `routeserver`, `routeserverclient`, `complex`, or `unknown`. |
+| `-synthetic-src` | `false` | Enable synthetic-source handling for ASPA. |
+| `-synthetic-as` | `0` | ASN prepended by the synthetic source. Set a nonzero value when `-synthetic-src=true`. |
 | `-v` | `0` | glog verbosity. Snapshot debug messages use level 5. |
 
 ## Statistics
@@ -124,9 +142,12 @@ The stats server exposes all registered providers at `/v1/stats/all`:
 curl --noproxy '*' -sS http://127.0.0.1:8080/v1/stats/all | jq .
 ```
 
-The response contains `rpki-validator` and `aspa-validator` sections. Each
-section includes validator-specific counters and nested `snapshot_stats` with
-the current state, age, refresh results, and snapshot swap count.
+The response includes process uptime and a `stats` object. The
+`kafka-consumer` section reports aggregate and per-topic input counters.
+When enabled and initialized, `rpki-validator` and `aspa-validator` report
+validation counters and `snapshot_stats` with snapshot state, age, refresh
+results, and swap counts. Use `/v1/stats` to list registered providers or
+`/v1/stats/kafka-consumer` to fetch just the Kafka consumer stats.
 
 In the single-VM testbed, the stats API is published on host port `18081`:
 
@@ -139,13 +160,20 @@ curl --noproxy '*' -sS http://127.0.0.1:18081/v1/stats/all | jq .
 Build the host binary:
 
 ```bash
-bazel build //:gobmp_route_validator
+bazel build //cmd:cmd
 ```
 
 Run all package tests:
 
 ```bash
-bazel test //pkg/...
+bazel test //...
+```
+
+With the Go toolchain:
+
+```bash
+go build -o ./gobmp-route-validator ./cmd
+go test ./...
 ```
 
 Run focused validator tests:
@@ -176,7 +204,8 @@ bazel run //cmd:load_linux_amd64
 
 Use `//cmd:load_linux_arm64` on a Linux arm64 host.
 
-Push the `latest` image to Docker Hub:
+Maintainers with write access can push the `latest` image to GitHub Container
+Registry at `ghcr.io/sbezverk/gobmp-route-validator`:
 
 ```bash
 bazel run //cmd:push_latest
@@ -211,5 +240,10 @@ the validator, and exposed APIs:
 - `bgpinjector`: `http://127.0.0.1:18080`
 - Validator statistics: `http://127.0.0.1:18081`
 
-See [build/testbed/README.md](build/testbed/README.md) for host preparation,
+See [testdata/testbed/README.md](testdata/testbed/README.md) for host preparation,
 startup, RIS Live opt-in, image overrides, and shutdown instructions.
+
+## License
+
+This project is licensed under the [Apache License, Version 2.0](LICENSE),
+the same license as GoBMP.
