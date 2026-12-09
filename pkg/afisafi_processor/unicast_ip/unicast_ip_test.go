@@ -49,11 +49,23 @@ func TestGetRouteToInspectRejectsIncompleteMessages(t *testing.T) {
 		want error
 	}{
 		{`{}`, commontypes.ErrMessagePrefixEmpty},
-		{`{"prefix":"192.0.2.0"}`, commontypes.ErrMessageBaseAttrsEmpty},
-		{`{"prefix":"192.0.2.0","base_attrs":{},"peer_ip":"bad","timestamp":"2026-12-08T13:00:00Z"}`, commontypes.ErrMessageInvalidPeerIP},
+		{`{"action":"add","prefix":"192.0.2.0"}`, commontypes.ErrMessageBaseAttrsEmpty},
+		{`{"action":"add","prefix":"192.0.2.0","base_attrs":{},"peer_ip":"bad","timestamp":"2026-12-08T13:00:00Z"}`, commontypes.ErrMessageInvalidPeerIP},
 	} {
 		if _, err := processor.GetRouteToInspect([]byte(tt.raw)); !errors.Is(err, tt.want) {
 			t.Errorf("GetRouteToInspect(%s) returned %v, want %v", tt.raw, err, tt.want)
+		}
+	}
+}
+
+func TestGetRouteToInspectSkipsWithdrawals(t *testing.T) {
+	processor := &UnicastIPProcessor{}
+	for _, raw := range []string{
+		`{"action":"del","prefix":"192.0.2.0","prefix_len":24,"is_ipv4":true}`,
+		`{"action":"del","prefix":"2001:db8::","prefix_len":32,"base_attrs":{"as_path":[64496]}}`,
+	} {
+		if route, err := processor.GetRouteToInspect([]byte(raw)); route != nil || err != nil {
+			t.Errorf("GetRouteToInspect(%s) = %+v, %v, want an intentional skip", raw, route, err)
 		}
 	}
 }

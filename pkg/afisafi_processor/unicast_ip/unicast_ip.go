@@ -25,6 +25,9 @@ func (u *UnicastIPProcessor) GetRouteToInspect(msg []byte) (*commontypes.RouteTo
 	if m.Prefix == "" {
 		return nil, commontypes.ErrMessagePrefixEmpty
 	}
+	if m.Action != "add" {
+		return nil, nil
+	}
 	if m.BaseAttributes == nil {
 		return nil, commontypes.ErrMessageBaseAttrsEmpty
 	}

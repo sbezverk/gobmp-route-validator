@@ -7,7 +7,7 @@ require (
 	github.com/gaissmai/bart v0.28.1
 	github.com/golang/glog v1.2.5
 	github.com/sbezverk/gobmp v1.1.1-0.20260721202735-1c6d50c1fa8d
-	github.com/sbezverk/tools v0.0.0-20260922153605-7a526c92781c
+	github.com/sbezverk/tools v0.0.0-20261209083649-3111c336eb50
 )
 
 require (
@@ -27,5 +27,3 @@ require (
 	golang.org/x/net v0.57.0 // indirect
 	golang.org/x/sys v0.47.0 // indirect
 )
-
-replace github.com/sbezverk/tools => ../tools

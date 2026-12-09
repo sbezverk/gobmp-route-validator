@@ -40,8 +40,8 @@ github.com/rcrowley/go-metrics v0.0.0-20250401214520-65e299d6c5c9 h1:bsUq1dX0N8A
 github.com/rcrowley/go-metrics v0.0.0-20250401214520-65e299d6c5c9/go.mod h1:bCqnVzQkZxMG4s8nGwiZ5l3QUCyqpo9Y+/ZMZ9VjZe4=
 github.com/sbezverk/gobmp v1.1.1-0.20260721202735-1c6d50c1fa8d h1:mzAk+SJg/h0FV+MBQghY6ZIcbK8vYHs+UdPtiN66OpE=
 github.com/sbezverk/gobmp v1.1.1-0.20260721202735-1c6d50c1fa8d/go.mod h1:vgMzRH1bGbvS/nDJkZEhNDrxbXbWtBCi/SOCgICg2+U=
-github.com/sbezverk/tools v0.0.0-20260922153605-7a526c92781c h1:THw7Gdob/JZ0t0yQ8tTwiStHXT/6/nH2pAXCMDFAuys=
-github.com/sbezverk/tools v0.0.0-20260922153605-7a526c92781c/go.mod h1:GMofMoxZWdFP+rUiId+MN//0iiUDLFYvT9k2y9LqWbY=
+github.com/sbezverk/tools v0.0.0-20261209083649-3111c336eb50 h1:NpU+1DIyVSPnJqIvKlnoDRqkysmIrt0ra8aMHqMAYIg=
+github.com/sbezverk/tools v0.0.0-20261209083649-3111c336eb50/go.mod h1:GMofMoxZWdFP+rUiId+MN//0iiUDLFYvT9k2y9LqWbY=
 github.com/stretchr/objx v0.1.0/go.mod h1:HFkY916IF+rwdDfMAkV7OtwuqBVzrE8GR6GFx+wExME=
 github.com/stretchr/objx v0.4.0/go.mod h1:YvHI0jy2hoMjB+UWwv71VJQ9isScKT/TqJzVSSt89Yw=
 github.com/stretchr/objx v0.5.0/go.mod h1:Yh+to48EsGEfYuaHDzXPcE3xhTkx73EhmCGUpEOglKo=

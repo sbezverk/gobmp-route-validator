@@ -229,9 +229,6 @@ func main() {
 			if v != nil {
 				outcome := v.Validate(ctx, env.Route)
 				event.Outcome = append(event.Outcome, &outcome)
-				if outcome.Error != nil {
-					break
-				}
 			}
 		}
 		if pub == nil {

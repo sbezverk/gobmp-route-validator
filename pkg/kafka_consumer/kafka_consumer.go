@@ -112,7 +112,7 @@ func NewKafkaConsumer(
 		"gobmp_route_validator",
 		"gobmp_route_validator_group",
 		&kafkaCfg,
-		kafka_std_consumer.WithMaxMessageAge(5*time.Minute), kafka_consumer.WithReliableDelivery(true))
+		kafka_consumer.WithReliableDelivery(true))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create Kafka consumer: %v", err)
 	}
@@ -163,6 +163,11 @@ func tempProcFunc(ctx context.Context, msgChan <-chan *commontypes.ObservedDeliv
 					!errors.Is(err, commontypes.ErrMessageInvalidRouteAction) {
 					glog.Errorf("failed to process message with error: %v", err)
 				}
+				complete(nil)
+				continue
+			}
+			if route == nil {
+				// Valid case as a route might be a withdrawal or not relevant for inspection
 				complete(nil)
 				continue
 			}

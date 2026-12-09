@@ -4,7 +4,7 @@ This testbed stitches together XRd, bgpinjector, GoBMP, Kafka, and the
 gobmp-route-validator.
 
 ```text
-bgpinjector -> xrd -> gobmp -> kafka -> gobmp-route-validator
+bgpinjector -> xrd -> gobmp -> Kafka input -> gobmp-route-validator -> Kafka output
 ```
 
 ## Supported Profile
@@ -62,18 +62,15 @@ The validator stats API is exposed on:
 http://localhost:18081
 ```
 
-## Safe Defaults
-
-The testbed defaults are intentionally safe after a host reboot or an
-unattended `docker compose up -d`:
+## Runtime Defaults
 
 - bgpinjector uses `restart: "no"` and will not automatically resume after a VM
   reboot.
 - bgpinjector starts with `BGPINJECTOR_INGRESS_TYPE=none`, so no external RIS
   Live feed is consumed unless explicitly requested.
-- The Compose `--rate` override is commented out, so bgpinjector uses its
-  built-in pacing. To set a different rate, uncomment the `--rate` entry in
-  the Compose file and set `BGPINJECTOR_RATE`.
+- Compose passes `BGPINJECTOR_RATE` to bgpinjector as `--rate`. It defaults to
+  `500`. Set the environment variable when starting or recreating bgpinjector
+  to change the rate.
 - bgpinjector publishes its API on `BGPINJECTOR_API_PORT=18080` by default to
   avoid proxy-prone ports.
 - gobmp-route-validator publishes its stats API on
@@ -83,8 +80,11 @@ unattended `docker compose up -d`:
 - `NO_PROXY`/`no_proxy` defaults include localhost and the Docker testbed
   subnets/services so API, BGP, Kafka, validator, and XRd traffic stays local
   even when `HTTP_PROXY`/`http_proxy` are needed for external RIS Live access.
-- Application images use `pull_policy: always`; infrastructure images use
+- Application images use `pull_policy: always`. Infrastructure images use
   `pull_policy: missing` to avoid repeated large pulls.
+
+The published ports for the injector API, validator stats, and Kafka are
+bound on the VM's host interfaces. Run the profile on an isolated lab VM.
 
 For a deliberate RIS Live run, opt in explicitly:
 
@@ -103,6 +103,17 @@ For local API checks from a proxy-enabled host, bypass proxy explicitly:
 curl --noproxy '*' http://127.0.0.1:18080/v1/stats/all | jq .
 curl --noproxy '*' http://127.0.0.1:18081/v1/stats/all | jq .
 ```
+
+Once routes are flowing, read up to five validated IPv4 records from Kafka:
+
+```sh
+docker compose -f "${TESTBED_DIR}/docker-compose-single-vm.yml" exec -T kafka-1 \
+  kafka-console-consumer --bootstrap-server kafka-1:9091 \
+  --topic gobmp.validated.unicast_prefix_v4 \
+  --from-beginning --max-messages 5 --timeout-ms 10000 | jq .
+```
+
+Use `gobmp.validated.unicast_prefix_v6` for IPv6.
 
 ## Stop
 
@@ -125,10 +136,11 @@ The compose file exposes these image overrides:
 - `BGPINJECTOR_IMAGE=ghcr.io/sbezverk/bgpinjector:0.4.0`
 - `VALIDATOR_IMAGE=ghcr.io/sbezverk/gobmp-route-validator:testbed`
 
-The `kafka-init` one-shot service creates topics before GoBMP and the validator
-start. New topics default to a replication factor of one for throughput on a
-single VM. Set `KAFKA_TOPIC_REPLICATION_FACTOR=4` before first startup to use the
-reference testbed's replication factor for GoBMP topics.
+The `kafka-init` one-shot service creates the GoBMP input topics before the
+applications start. Set `KAFKA_TOPIC_REPLICATION_FACTOR=4` before first startup
+to use the reference testbed's replication factor for those topics. The
+validator creates its own output topics at startup. Newly created output
+topics use one partition, one replica, and 15 minutes of retention.
 
 Override any image at runtime, for example:
 
@@ -137,12 +149,14 @@ VALIDATOR_IMAGE=ghcr.io/sbezverk/gobmp-route-validator:production \
 docker compose -f "${TESTBED_DIR}/docker-compose-single-vm.yml" up -d
 ```
 
-For local validator image testing, build and load the image with Bazel first:
+With the rest of the lab running, build and load a local validator image
+with Bazel and recreate only that service:
 
 ```sh
 bazel run //cmd:load_linux_amd64
 VALIDATOR_IMAGE=ghcr.io/sbezverk/gobmp-route-validator:testbed \
-docker compose -f "${TESTBED_DIR}/docker-compose-single-vm.yml" up -d --pull never
+docker compose -f "${TESTBED_DIR}/docker-compose-single-vm.yml" \
+  up -d --no-deps --pull never gobmp-route-validator
 ```
 
 Use `bazel run //cmd:load_linux_arm64` instead on a Linux arm64 host.
