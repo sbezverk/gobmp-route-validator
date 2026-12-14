@@ -13,7 +13,7 @@ Run the single-VM profile on a Linux lab VM:
 
 ```sh
 export TESTBED_DIR=testdata/testbed
-docker compose -f "${TESTBED_DIR}/docker-compose-single-vm.yml" up -d --wait
+docker compose -f "${TESTBED_DIR}/docker-compose.yml" up -d --wait
 ```
 
 The profile includes four Kafka brokers, Kafka topic initialization, and XRd
@@ -41,7 +41,7 @@ reboot.
 Start the lab:
 
 ```sh
-docker compose -f "${TESTBED_DIR}/docker-compose-single-vm.yml" up -d --wait
+docker compose -f "${TESTBED_DIR}/docker-compose.yml" up -d --wait
 ```
 
 The validator consumes Kafka from:
@@ -75,8 +75,10 @@ http://localhost:18081
   avoid proxy-prone ports.
 - gobmp-route-validator publishes its stats API on
   `VALIDATOR_STATS_PORT=18081` by default.
-- gobmp-route-validator downloads ASPA data from `ASPA_URL`, defaulting to the
-  Routinator JSON endpoint with route origins and router keys excluded.
+- gobmp-route-validator fetches ASPA data from `ASPA_URL` by default, using the
+  Routinator JSON endpoint with route origins and router keys excluded. Set
+  `ASPA_USE_URL=false` and `ASPA_FILE=/tmp/aspa-integration-fixture.json` to
+  use the mounted local ASPA fixture instead.
 - `NO_PROXY`/`no_proxy` defaults include localhost and the Docker testbed
   subnets/services so API, BGP, Kafka, validator, and XRd traffic stays local
   even when `HTTP_PROXY`/`http_proxy` are needed for external RIS Live access.
@@ -94,7 +96,7 @@ HTTPS_PROXY=http://proxy.example.com:8080 \
 http_proxy=http://proxy.example.com:8080 \
 https_proxy=http://proxy.example.com:8080 \
 BGPINJECTOR_INGRESS_TYPE=rislive \
-docker compose -f "${TESTBED_DIR}/docker-compose-single-vm.yml" up -d bgpinjector
+docker compose -f "${TESTBED_DIR}/docker-compose.yml" up -d bgpinjector
 ```
 
 For local API checks from a proxy-enabled host, bypass proxy explicitly:
@@ -107,7 +109,7 @@ curl --noproxy '*' http://127.0.0.1:18081/v1/stats/all | jq .
 Once routes are flowing, read up to five validated IPv4 records from Kafka:
 
 ```sh
-docker compose -f "${TESTBED_DIR}/docker-compose-single-vm.yml" exec -T kafka-1 \
+docker compose -f "${TESTBED_DIR}/docker-compose.yml" exec -T kafka-1 \
   kafka-console-consumer --bootstrap-server kafka-1:9091 \
   --topic gobmp.validated.unicast_prefix_v4 \
   --from-beginning --max-messages 5 --timeout-ms 10000 | jq .
@@ -120,7 +122,7 @@ Use `gobmp.validated.unicast_prefix_v6` for IPv6.
 Stop and remove containers plus testbed volumes:
 
 ```sh
-docker compose -f "${TESTBED_DIR}/docker-compose-single-vm.yml" down -v
+docker compose -f "${TESTBED_DIR}/docker-compose.yml" down -v
 ```
 
 If a first boot fails while Kafka is still settling, run the same `down -v`
@@ -146,7 +148,7 @@ Override any image at runtime, for example:
 
 ```sh
 VALIDATOR_IMAGE=ghcr.io/sbezverk/gobmp-route-validator:production \
-docker compose -f "${TESTBED_DIR}/docker-compose-single-vm.yml" up -d
+docker compose -f "${TESTBED_DIR}/docker-compose.yml" up -d
 ```
 
 With the rest of the lab running, build and load a local validator image
@@ -155,7 +157,7 @@ with Bazel and recreate only that service:
 ```sh
 bazel run //cmd:load_linux_amd64
 VALIDATOR_IMAGE=ghcr.io/sbezverk/gobmp-route-validator:testbed \
-docker compose -f "${TESTBED_DIR}/docker-compose-single-vm.yml" \
+docker compose -f "${TESTBED_DIR}/docker-compose.yml" \
   up -d --no-deps --pull never gobmp-route-validator
 ```
 

@@ -61,4 +61,5 @@ use_repo(
     "com_github_ibm_sarama",
     "com_github_sbezverk_gobmp",
     "com_github_sbezverk_tools",
+    "in_yaml_go_yaml_v3",
 )

@@ -44,10 +44,13 @@ type RouteToInspect struct {
 	ASPath         []uint32
 	ASPathSegments []bgp.ASPathSegment
 	PeerASN        uint32
+	RouterIP       netip.Addr
 	PeerIP         netip.Addr
 	BMPSourceIP    netip.Addr
 	PeerType       uint8
-	PathID         int32
+	PathID         uint32
+	LocalRouteRole *bgp.BGPRole
+	PeerRouteRole  *bgp.BGPRole
 	Timestamp      time.Time
 }
 

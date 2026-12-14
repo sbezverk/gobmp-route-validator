@@ -42,6 +42,8 @@ func (u *UnicastIPProcessor) GetRouteToInspect(msg []byte) (*commontypes.RouteTo
 		PeerASN:        m.PeerASN,
 		PeerType:       m.PeerType,
 		PathID:         m.PathID,
+		LocalRouteRole: m.LocalRouteRole,
+		PeerRouteRole:  m.PeerRouteRole,
 		Timestamp: func(str string) time.Time {
 			t, err := time.Parse(time.RFC3339, str)
 			if err != nil {
@@ -59,6 +61,11 @@ func (u *UnicastIPProcessor) GetRouteToInspect(msg []byte) (*commontypes.RouteTo
 	route.BMPSourceIP, err = netip.ParseAddr(m.RouterIP)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", commontypes.ErrMessageInvalidBMPSourceIP, err)
+	}
+
+	route.RouterIP, err = netip.ParseAddr(m.RouterIP)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", commontypes.ErrMessageInvalidRouterIP, err)
 	}
 
 	return route, nil

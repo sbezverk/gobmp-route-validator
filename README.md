@@ -66,14 +66,25 @@ The default runtime configuration uses:
 ### ASPA
 
 The ASPA validator builds the union of authorized providers for every customer
-ASN and evaluates adjacent AS pairs according to the configured peer role.
-Duplicate customer records are intentionally merged.
+ASN and evaluates adjacent AS pairs according to the local and peer BGP role
+pair. Duplicate customer records are intentionally merged. The roles on the
+route take precedence, followed by the per-session YAML mapping and the
+configured global role pair.
 
 The default ASPA URL is the Routinator JSON endpoint with route-origin and
 router-key objects excluded:
 
 ```text
 https://rpki-validator.ripe.net/json?exclude=routeOrigins&exclude=routerKeys
+```
+
+For deterministic testing or offline use, read a local Routinator-format JSON
+snapshot instead of fetching the URL:
+
+```sh
+bazel run //cmd:cmd -- \
+  -aspa-use-url=false \
+  -aspa-file=/path/to/aspa-fixture.json
 ```
 
 For RIS Live routes passed through `bgpinjector`, enable synthetic-source mode
@@ -128,8 +139,12 @@ To print the command's help, run `bazel run //cmd:cmd -- -h`.
 | `-rpki` | `true` | Enable RPKI origin validation. |
 | `-aspa` | `true` | Enable ASPA path validation. |
 | `-aspa-url` | `https://rpki-validator.ripe.net/json?exclude=routeOrigins&exclude=routerKeys` | Comma-separated Routinator ASPA JSON URLs. Quote values that contain shell metacharacters. |
+| `-aspa-file` | empty | Local Routinator-format ASPA JSON file. Use with `-aspa-use-url=false`. |
+| `-aspa-use-url` | `true` | Fetch from ASPA URLs and cache at `/tmp/aspa.cache.json`; set `false` to read `-aspa-file`. |
 | `-stats` | `:8080` | Statistics server listen address. |
-| `-peer-role` | `unknown` | ASPA peer role. Use `customer`, `provider`, `peer`, `routeserver`, `routeserverclient`, `complex`, or `unknown`. |
+| `-local-route-role` | empty | Local BGP router role: `customer`, `provider`, `peer`, `routeserver`, or `routeserverclient`. Configure this together with `-peer-route-role`. |
+| `-peer-route-role` | empty | BGP peer role: `customer`, `provider`, `peer`, `routeserver`, or `routeserverclient`. Configure this together with `-local-route-role`. |
+| `-peer-role-cfg` | empty | YAML file mapping router IP, peer IP, and peer ASN to a local and peer route-role pair. |
 | `-synthetic-src` | `false` | Enable synthetic-source handling for ASPA. |
 | `-synthetic-as` | `0` | ASN prepended by the synthetic source. Set a nonzero value when `-synthetic-src=true`. |
 | `-v` | `0` | glog verbosity. Snapshot debug messages use level 5. |

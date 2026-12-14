@@ -44,37 +44,6 @@ const (
 	RouteSourceCustomReplay
 )
 
-type PeerRole uint8
-
-const (
-	UnknownPeer PeerRole = iota
-	CustomerPeer
-	ProviderPeer
-	PeerPeer
-	RouteServerPeer
-	RouteServerClientPeer
-	ComplexPeer
-)
-
-func (n PeerRole) String() string {
-	switch n {
-	case CustomerPeer:
-		return "Customer"
-	case ProviderPeer:
-		return "Provider"
-	case PeerPeer:
-		return "Peer"
-	case RouteServerPeer:
-		return "RouteServer"
-	case RouteServerClientPeer:
-		return "RouteServerClient"
-	case ComplexPeer:
-		return "Complex"
-	default:
-		return "Unknown"
-	}
-}
-
 type providerSet map[uint32]struct{}
 
 type ValidationState uint8
@@ -144,9 +113,11 @@ type Route struct {
 	ASPath         []uint32
 	ASPathSegments []bgp.ASPathSegment
 	PeerASN        uint32
+	RouterIP       netip.Addr
 	PeerIP         netip.Addr
 	BMPSourceIP    netip.Addr
-	PeerRole       PeerRole
+	LocalRouteRole *bgp.BGPRole
+	PeerRouteRole  *bgp.BGPRole
 	RouteSource    RouteSource
 	Timestamp      time.Time
 }
@@ -348,17 +319,6 @@ func NewValidator(ctx context.Context, cfg *ValidatorConfig, statsSrv statsserve
 		cfg:      &localCfg,
 		statsSrv: statsSrv,
 	}
-	switch localCfg.Role {
-	case UnknownPeer,
-		CustomerPeer,
-		ProviderPeer,
-		PeerPeer,
-		RouteServerPeer,
-		RouteServerClientPeer,
-		ComplexPeer:
-	default:
-		localCfg.Role = UnknownPeer
-	}
 	if localCfg.IsSyntheticSrc && localCfg.SyntheticAS == 0 {
 		return nil, fmt.Errorf("synthetic source is enabled but synthetic AS number is not provided")
 	}
@@ -366,10 +326,10 @@ func NewValidator(ctx context.Context, cfg *ValidatorConfig, statsSrv statsserve
 		localCfg.SnapshotConfig.Name = v.Name()
 	}
 	if glog.V(5) {
-		glog.Infof("creating ASPA validator: source_type=%s source_format=%s source_file=%s source_urls=%v require_initial=%t load_retry_interval=%s refresh_interval=%s fetch_timeout=%s max_response_bytes=%d stale_after=%s expire_after=%s synthetic_src=%t synthetic_as=%d role=%s",
+		glog.Infof("creating ASPA validator: source_type=%s source_format=%s source_file=%s source_urls=%v require_initial=%t load_retry_interval=%s refresh_interval=%s fetch_timeout=%s max_response_bytes=%d stale_after=%s expire_after=%s synthetic_src=%t synthetic_as=%d",
 			localCfg.SnapshotConfig.SourceType, localCfg.SnapshotConfig.SourceFormat, localCfg.SnapshotConfig.SourceFile, localCfg.SnapshotConfig.SourceURLs,
 			localCfg.SnapshotConfig.RequireInitial, localCfg.SnapshotConfig.LoadRetryInterval, localCfg.SnapshotConfig.RefreshInterval, localCfg.SnapshotConfig.FetchTimeout,
-			localCfg.SnapshotConfig.MaxResponseBytes, localCfg.SnapshotConfig.StaleAfter, localCfg.SnapshotConfig.ExpireAfter, localCfg.IsSyntheticSrc, localCfg.SyntheticAS, localCfg.Role.String())
+			localCfg.SnapshotConfig.MaxResponseBytes, localCfg.SnapshotConfig.StaleAfter, localCfg.SnapshotConfig.ExpireAfter, localCfg.IsSyntheticSrc, localCfg.SyntheticAS)
 	}
 	sm, err := snapshot.NewSnapshotManager(&localCfg.SnapshotConfig, v)
 	if err != nil {
@@ -411,6 +371,12 @@ func (v *Validator) prepareASPath(asPath []uint32) []uint32 {
 
 func (v *Validator) Validate(route *Route) (result ValidationResult, err error) {
 	if v == nil {
+		return ValidationResult{
+			State:  UnknownState,
+			Reason: ValidationReasonValidatorNotInitialized,
+		}, ASPAErrValidatorNotInitialized
+	}
+	if v.cfg == nil {
 		return ValidationResult{
 			State:  UnknownState,
 			Reason: ValidationReasonValidatorNotInitialized,
@@ -598,29 +564,44 @@ func (v *Validator) Validate(route *Route) (result ValidationResult, err error) 
 		}
 	}
 	routeState := UnknownState
-	switch v.cfg.Role {
-	case CustomerPeer, PeerPeer:
-		routeState = validateUpstream(len(asPath), minUpRamp, maxUpRamp)
-	case ProviderPeer:
-		routeState = validateDownstream(len(asPath), minUpRamp, maxUpRamp, minDownRamp, maxDownRamp)
-	case UnknownPeer, ComplexPeer:
-		up := validateUpstream(len(asPath), minUpRamp, maxUpRamp)
-		down := validateDownstream(len(asPath), minUpRamp, maxUpRamp, minDownRamp, maxDownRamp)
-
-		if up == InvalidState && down == InvalidState {
-			routeState = InvalidState
-		} else if up == ValidState && down == ValidState {
-			routeState = ValidState
-		} else {
+	routeRoleTuple := RouteRolesTuple{route.LocalRouteRole, route.PeerRouteRole}
+	if routeRoleTuple.LocalRole == nil || routeRoleTuple.PeerRole == nil {
+		// No explicit route role for either local or peer, try to get it from the reference store.
+		if v.cfg.RouteRoleRef != nil {
+			key, err := MakeRouteRoleReferenceKey(route.RouterIP.String(), route.PeerIP.String(), route.PeerASN)
+			if err != nil {
+				return ValidationResult{}, fmt.Errorf("failed to make route role reference key: %v", err)
+			}
+			if rrt, err := v.cfg.RouteRoleRef.GetEffectiveRouteRole(key); err == nil {
+				if rrt != nil {
+					routeRoleTuple = *rrt
+				}
+			}
+		}
+	}
+	if routeRoleTuple.LocalRole == nil || routeRoleTuple.PeerRole == nil {
+		// Still no explicit route role for either local or peer, mark as unknown.
+		routeState = UnknownState
+	} else {
+		switch {
+		case *routeRoleTuple.LocalRole == bgp.BGPRoleCustomer && *routeRoleTuple.PeerRole == bgp.BGPRoleProvider:
+			routeState = validateDownstream(len(asPath), minUpRamp, maxUpRamp, minDownRamp, maxDownRamp)
+		case *routeRoleTuple.LocalRole == bgp.BGPRoleProvider && *routeRoleTuple.PeerRole == bgp.BGPRoleCustomer:
+			routeState = validateUpstream(len(asPath), minUpRamp, maxUpRamp)
+		case *routeRoleTuple.LocalRole == bgp.BGPRolePeer && *routeRoleTuple.PeerRole == bgp.BGPRolePeer:
+			routeState = validateUpstream(len(asPath), minUpRamp, maxUpRamp)
+		case *routeRoleTuple.LocalRole == bgp.BGPRoleRS && *routeRoleTuple.PeerRole == bgp.BGPRoleRSClient:
+			routeState = validateUpstream(len(asPath), minUpRamp, maxUpRamp)
+		case *routeRoleTuple.LocalRole == bgp.BGPRoleRSClient && *routeRoleTuple.PeerRole == bgp.BGPRoleRS:
+			routeState = validateUpstream(len(asPath), minUpRamp, maxUpRamp)
+		default:
 			routeState = UnknownState
 		}
-	case RouteServerPeer, RouteServerClientPeer:
-		routeState = UnknownState
 	}
 	upstreamState := validateUpstream(len(asPath), minUpRamp, maxUpRamp)
 	downstreamState := validateDownstream(len(asPath), minUpRamp, maxUpRamp, minDownRamp, maxDownRamp)
-	invalidPairs := selectedPairs(v.cfg.Role, upInvalidPairs, downInvalidPairs)
-	unknownPairs := selectedPairs(v.cfg.Role, upUnknownPairs, downUnknownPairs)
+	invalidPairs := selectedPairs(routeRoleTuple, upInvalidPairs, downInvalidPairs)
+	unknownPairs := selectedPairs(routeRoleTuple, upUnknownPairs, downUnknownPairs)
 
 	return ValidationResult{
 		State:           routeState,
@@ -629,7 +610,7 @@ func (v *Validator) Validate(route *Route) (result ValidationResult, err error) 
 		InvalidPairs:    invalidPairs,
 		UnknownPairs:    unknownPairs,
 		SnapshotState:   state,
-		Reason:          validationReason(routeState, v.cfg.Role, upstreamState, downstreamState, invalidPairs, unknownPairs),
+		Reason:          validationReason(routeState, routeRoleTuple, upstreamState, downstreamState, invalidPairs, unknownPairs),
 	}, nil
 }
 
@@ -767,9 +748,9 @@ type ValidatorConfig struct {
 	SnapshotConfig snapshot.SourceConfig
 	IsSyntheticSrc bool
 	SyntheticAS    int
-	Role           PeerRole
 	LogInvalid     bool
 	LogValid       bool
+	RouteRoleRef   RouteRoleReference
 }
 
 type AuthorizationResult struct {
@@ -917,23 +898,30 @@ func validateDownstream(N, minUpRamp, maxUpRamp, minDownRamp, maxDownRamp int) V
 	return ValidState
 }
 
-func selectedPairs(role PeerRole, upstreamPairs, downstreamPairs []ASPair) []ASPair {
-	switch role {
-	case CustomerPeer, PeerPeer:
+func selectedPairs(role RouteRolesTuple, upstreamPairs, downstreamPairs []ASPair) []ASPair {
+	if role.LocalRole == nil || role.PeerRole == nil {
+		return nil
+	}
+	switch {
+	case *role.LocalRole == bgp.BGPRoleCustomer && *role.PeerRole == bgp.BGPRoleProvider:
+		return downstreamPairs
+	case *role.LocalRole == bgp.BGPRoleProvider && *role.PeerRole == bgp.BGPRoleCustomer:
 		return upstreamPairs
-	case ProviderPeer, UnknownPeer, ComplexPeer:
-		return append(slices.Clone(upstreamPairs), downstreamPairs...)
+	case *role.LocalRole == bgp.BGPRoleRS && *role.PeerRole == bgp.BGPRoleRSClient:
+		return upstreamPairs
+	case *role.LocalRole == bgp.BGPRolePeer && *role.PeerRole == bgp.BGPRolePeer:
+		return upstreamPairs
+	case *role.LocalRole == bgp.BGPRoleRSClient && *role.PeerRole == bgp.BGPRoleRS:
+		return upstreamPairs
 	default:
 		return nil
 	}
 }
 
-func validationReason(state ValidationState, role PeerRole, upstreamState, downstreamState ValidationState, invalidPairs, unknownPairs []ASPair) commontypes.ValidationReason {
-	switch role {
-	case RouteServerPeer, RouteServerClientPeer:
-		return ValidationReasonRoleNotSupported
+func validationReason(state ValidationState, role RouteRolesTuple, upstreamState, downstreamState ValidationState, invalidPairs, unknownPairs []ASPair) commontypes.ValidationReason {
+	if role.LocalRole == nil || role.PeerRole == nil {
+		return ValidationReasonUnknown
 	}
-
 	switch state {
 	case ValidState:
 		return ValidationReasonValid
@@ -943,9 +931,6 @@ func validationReason(state ValidationState, role PeerRole, upstreamState, downs
 		}
 		return ValidationReasonInvalidASPath
 	case UnknownState:
-		if (role == UnknownPeer || role == ComplexPeer) && upstreamState != downstreamState {
-			return ValidationReasonRoleRequired
-		}
 		if len(unknownPairs) > 0 {
 			return ValidationReasonNoAttestation
 		}

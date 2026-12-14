@@ -29,10 +29,14 @@ var (
 	rpkiEnabled    bool
 	aspaEnabled    bool
 	aspaURL        string
+	aspaFile       string
+	aspaUseURL     bool
 	statsSrvAddr   string
 	syntheticAS    int
 	isSyntheticSrc bool
-	peerRole       string
+	localRouteRole string
+	peerRouteRole  string
+	peerRoleCfg    string
 )
 
 const statsStartupCheckTimeout = 250 * time.Millisecond
@@ -42,10 +46,14 @@ func init() {
 	flag.BoolVar(&rpkiEnabled, "rpki", true, "Enable RPKI validation (default: true)")
 	flag.BoolVar(&aspaEnabled, "aspa", true, "Enable ASPA validation (default: true)")
 	flag.StringVar(&aspaURL, "aspa-url", "https://rpki-validator.ripe.net/json?exclude=routeOrigins&exclude=routerKeys", "Comma separated Routinator JSON URLs with ASPA data")
+	flag.StringVar(&aspaFile, "aspa-file", "", "Path to a local ASPA JSON file (default: empty)")
+	flag.BoolVar(&aspaUseURL, "aspa-use-url", true, "Use ASPA URL for fetching ASPA data (default: true), when false the local ASPA file will be used if provided")
 	flag.StringVar(&statsSrvAddr, "stats", ":8080", "Stats server address (default: :8080)")
 	flag.IntVar(&syntheticAS, "synthetic-as", 0, "Synthetic AS number (default: 0)")
 	flag.BoolVar(&isSyntheticSrc, "synthetic-src", false, "Enable synthetic source (default: false), when true then bgp updates are received from a non direct bgp source, example from bgpinjector")
-	flag.StringVar(&peerRole, "peer-role", "unknown", "Peer role (default: unknown), used to specify the role of the BGP peer, accepted values are: `customer`, `provider`, `peer`, `routeserver`, `routeserverclient`, `complex`")
+	flag.StringVar(&localRouteRole, "local-route-role", "", "Local role (default: empty), used to specify the role of the local BGP router, accepted values are: `customer`, `provider`, `peer`, `routeserver`, `routeserverclient`")
+	flag.StringVar(&peerRouteRole, "peer-route-role", "", "Peer role (default: empty), used to specify the role of the BGP peer, accepted values are: `customer`, `provider`, `peer`, `routeserver`, `routeserverclient`")
+	flag.StringVar(&peerRoleCfg, "peer-role-cfg", "", "YAML file (default: empty) mapping router IP, peer IP, and peer ASN to a local and peer route-role pair")
 }
 
 func main() {
@@ -140,12 +148,32 @@ func main() {
 		}
 	}
 	if aspaEnabled {
+		if !aspaUseURL && aspaFile == "" {
+			glog.Errorf("either ASPA URL must be used or a local ASPA file must be provided")
+			os.Exit(1)
+		}
+		if aspaUseURL && aspaURL == "" {
+			glog.Errorf("ASPA URL must be provided when aspa-use-url is true")
+			os.Exit(1)
+		}
+		if aspaUseURL && aspaFile != "" {
+			glog.Errorf("ASPA file should not be provided when aspa-use-url is true")
+			os.Exit(1)
+		}
+		if aspaUseURL {
+			aspaFile = "/tmp/aspa.cache.json"
+		}
 		aspaCfg = aspa.ValidatorConfig{
 			SnapshotConfig: snapshot.SourceConfig{
-				Name:              "aspa-validator",
-				SourceType:        "url",
+				Name: "aspa-validator",
+				SourceType: func() string {
+					if aspaUseURL {
+						return "url"
+					}
+					return "file"
+				}(),
 				SourceFormat:      "json",
-				SourceFile:        "/tmp/aspa.cache.json",
+				SourceFile:        aspaFile,
 				SourceURLs:        splitCSV(aspaURL),
 				LoadRetryInterval: 1 * time.Minute,
 				RefreshInterval:   15 * time.Minute,
@@ -160,30 +188,37 @@ func main() {
 			LogInvalid:     true,
 			LogValid:       true,
 		}
-		switch peerRole {
-		case "customer":
-			aspaCfg.Role = aspa.CustomerPeer
-		case "provider":
-			aspaCfg.Role = aspa.ProviderPeer
-		case "peer":
-			aspaCfg.Role = aspa.PeerPeer
-		case "routeserver":
-			aspaCfg.Role = aspa.RouteServerPeer
-		case "routeserverclient":
-			aspaCfg.Role = aspa.RouteServerClientPeer
-		case "complex":
-			aspaCfg.Role = aspa.ComplexPeer
-		case "unknown":
-			aspaCfg.Role = aspa.UnknownPeer
-		default:
-			glog.Errorf("unknown peer role: %s", peerRole)
+		var rrCfg *aspa.RouteRolesConfig
+		if peerRoleCfg != "" {
+			rrCfg, err = aspa.LoadRouteRolesConfigFromYaml(peerRoleCfg)
+			if err != nil {
+				glog.Errorf("failed to load route roles config: %v", err)
+				os.Exit(1)
+			}
+		}
+		if err := aspa.CheckRouteRole(peerRouteRole); err != nil {
+			glog.Errorf("invalid peer role configuration: %v", err)
 			os.Exit(1)
 		}
+		if err := aspa.CheckRouteRole(localRouteRole); err != nil {
+			glog.Errorf("invalid local role configuration: %v", err)
+			os.Exit(1)
+		}
+		if err := aspa.CheckRoleCompatibility(peerRouteRole, localRouteRole); err != nil {
+			glog.Errorf("incompatible peer and local roles: %v", err)
+			os.Exit(1)
+		}
+		ref, err := aspa.NewRouteRoleReference(rrCfg, localRouteRole, peerRouteRole)
+		if err != nil {
+			glog.Errorf("failed to create route role reference: %v", err)
+			os.Exit(1)
+		}
+		aspaCfg.RouteRoleRef = ref
 		if glog.V(5) {
-			glog.Infof("ASPA config: enabled=%t source_type=%s source_format=%s source_file=%s source_urls=%v load_retry_interval=%s refresh_interval=%s fetch_timeout=%s max_response_bytes=%d require_initial=%t stale_after=%s expire_after=%s synthetic_src=%t synthetic_as=%d role=%s",
+			glog.Infof("ASPA config: enabled=%t source_type=%s source_format=%s source_file=%s source_urls=%v load_retry_interval=%s refresh_interval=%s fetch_timeout=%s max_response_bytes=%d require_initial=%t stale_after=%s expire_after=%s synthetic_src=%t synthetic_as=%d",
 				aspaEnabled, aspaCfg.SnapshotConfig.SourceType, aspaCfg.SnapshotConfig.SourceFormat, aspaCfg.SnapshotConfig.SourceFile, aspaCfg.SnapshotConfig.SourceURLs, aspaCfg.SnapshotConfig.LoadRetryInterval,
 				aspaCfg.SnapshotConfig.RefreshInterval, aspaCfg.SnapshotConfig.FetchTimeout, aspaCfg.SnapshotConfig.MaxResponseBytes, aspaCfg.SnapshotConfig.RequireInitial, aspaCfg.SnapshotConfig.StaleAfter, aspaCfg.SnapshotConfig.ExpireAfter,
-				aspaCfg.IsSyntheticSrc, aspaCfg.SyntheticAS, aspaCfg.Role.String())
+				aspaCfg.IsSyntheticSrc, aspaCfg.SyntheticAS)
 		}
 		if glog.V(5) {
 			glog.Infof("initializing ASPA validator")

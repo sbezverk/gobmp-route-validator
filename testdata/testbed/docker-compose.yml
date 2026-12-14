@@ -77,6 +77,7 @@ services:
       - --speaker-address=10.2.1.3:179
       - --router-id=4.4.4.4
       - --local-as=50123
+      - --local-route-role=${BGPINJECTOR_ROUTE_ROLE:-provider}
       - --api-address=0.0.0.0:${BGPINJECTOR_API_PORT:-18080}
       - --ingress-type=${BGPINJECTOR_INGRESS_TYPE:-none}
       - --rate=${BGPINJECTOR_RATE:-500}
@@ -92,7 +93,7 @@ services:
     expose:
       - ${BGPINJECTOR_API_PORT:-18080}
     hostname: bgpinjector
-    image: ${BGPINJECTOR_IMAGE:-ghcr.io/sbezverk/bgpinjector:0.4.0}
+    image: ${BGPINJECTOR_IMAGE:-ghcr.io/sbezverk/bgpinjector:0.4.1}
     # mem_limit: ${BGPINJECTOR_MEM_LIMIT:-512m}
     # memswap_limit: ${BGPINJECTOR_MEMSWAP_LIMIT:-512m}
     networks:
@@ -122,7 +123,7 @@ services:
     expose:
       - 5000
     hostname: gobmp
-    image: ${GOBMP_IMAGE:-ghcr.io/sbezverk/gobmp:latest}
+    image: ${GOBMP_IMAGE:-ghcr.io/sbezverk/gobmp:route_roles}
     # mem_limit: ${GOBMP_MEM_LIMIT:-512m}
     # memswap_limit: ${GOBMP_MEMSWAP_LIMIT:-512m}
     networks:
@@ -135,7 +136,9 @@ services:
     command:
       - -kafka=kafka-1:9091,kafka-2:9092,kafka-3:9093,kafka-4:9094
       - -stats=:8099
+      - "-aspa-use-url=${ASPA_USE_URL:-true}"
       - "-aspa-url=${ASPA_URL:-https://rpki-validator.ripe.net/json?exclude=routeOrigins&exclude=routerKeys}"
+      - "-aspa-file=${ASPA_FILE:-}"
       - -synthetic-src=true
       - -synthetic-as=50123
       - -v=5
@@ -165,6 +168,13 @@ services:
     ports:
       - ${VALIDATOR_STATS_PORT:-18081}:8099
     pull_policy: always
+    volumes:
+      - bind:
+          create_host_path: false
+        read_only: true
+        source: ../aspa-integration-fixture.json
+        target: /tmp/aspa-integration-fixture.json
+        type: bind
 
   kafka-1:
     <<: *kafka-broker
