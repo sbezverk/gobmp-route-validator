@@ -257,6 +257,8 @@ the validator, and exposed APIs:
 
 See [testdata/testbed/README.md](testdata/testbed/README.md) for host preparation,
 startup, RIS Live opt-in, image overrides, and shutdown instructions.
+See [testdata/README.md](testdata/README.md) for the fixture and automated
+RPKI/ASPA case layout.
 
 ## License
 

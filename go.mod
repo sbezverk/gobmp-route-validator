@@ -6,7 +6,7 @@ require (
 	github.com/IBM/sarama v1.60.2
 	github.com/gaissmai/bart v0.28.1
 	github.com/golang/glog v1.2.5
-	github.com/sbezverk/gobmp v1.1.1-0.20260721202735-1c6d50c1fa8d
+	github.com/sbezverk/gobmp v1.1.1-0.20261214125100-98dcb3ec92f9
 	github.com/sbezverk/tools v0.0.0-20261209083649-3111c336eb50
 	go.yaml.in/yaml/v3 v3.0.5
 )
@@ -28,5 +28,3 @@ require (
 	golang.org/x/net v0.58.0 // indirect
 	golang.org/x/sys v0.48.0 // indirect
 )
-
-replace github.com/sbezverk/gobmp => ../gobmp

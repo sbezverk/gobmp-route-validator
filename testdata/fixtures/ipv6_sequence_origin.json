@@ -1,0 +1,20 @@
+{
+  "address_family": "ipv6/unicast",
+  "action": "announce",
+  "nlri": {
+    "prefix": "2001:db8:100::/48"
+  },
+  "next_hops": [
+    "2001:db8:2:1::5"
+  ],
+  "as_path_segments": [
+    {
+      "type": "as_sequence",
+      "asns": [
+        64620,
+        65014
+      ]
+    }
+  ],
+  "origin": "igp"
+}

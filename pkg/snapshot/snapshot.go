@@ -19,19 +19,20 @@ import (
 )
 
 type SourceConfig struct {
-	Name              string
-	SourceType        string
-	SourceFormat      string
-	SourceFile        string
-	SourceURLs        []string
-	LoadRetryInterval time.Duration
-	RefreshInterval   time.Duration
-	FetchTimeout      time.Duration
-	MaxResponseBytes  int64
-	StaleAfter        time.Duration
-	ExpireAfter       time.Duration
-	RequireInitial    bool
-	parsedURLs        []*url.URL
+	Name                     string
+	SourceType               string
+	SourceFormat             string
+	SourceFile               string
+	SourceURLs               []string
+	LoadRetryInterval        time.Duration
+	RefreshInterval          time.Duration
+	FetchTimeout             time.Duration
+	MaxResponseBytes         int64
+	StaleAfter               time.Duration
+	ExpireAfter              time.Duration
+	RequireInitial           bool
+	parsedURLs               []*url.URL
+	AllowExpiredFileSnapshot bool
 }
 
 func (sc *SourceConfig) GetName() string {
@@ -313,6 +314,10 @@ start:
 				sm.markSnapshotUnavailable()
 				continue start
 			}
+			if sm.cfg.AllowExpiredFileSnapshot && sm.cfg.SourceType == "file" {
+				glog.Warningf("%s source %s is using an expired file snapshot", sm.cfg.GetName(), sm.cfg.SourceFile)
+				snapshotGenTime = time.Now().UTC()
+			}
 			refreshTimer := time.NewTimer(sm.cfg.RefreshInterval)
 			staleTimer := time.NewTimer(snapshotTimerDuration(snapshotGenTime, sm.cfg.StaleAfter))
 			expireTimer := time.NewTimer(snapshotTimerDuration(snapshotGenTime, sm.cfg.ExpireAfter))
@@ -364,6 +369,10 @@ start:
 								glog.Errorf("%s failed to stat source file %s: %v", sm.cfg.GetName(), sm.cfg.SourceFile, err)
 								sm.markSnapshotUnavailable()
 								continue start
+							}
+							if sm.cfg.AllowExpiredFileSnapshot && sm.cfg.SourceType == "file" {
+								glog.Warningf("%s source %s is using an expired file snapshot", sm.cfg.GetName(), sm.cfg.SourceFile)
+								snapshotGenTime = time.Now().UTC()
 							}
 							sm.current.Store(newSnapshot)
 							sm.status.Store(&status)
@@ -543,6 +552,10 @@ func (sm *SnapshotManager[T]) newSnapshot(ctx context.Context) (*Snapshot[T], Sn
 		freshnessTime = now
 	}
 	age := now.Sub(freshnessTime)
+	if sm.cfg.AllowExpiredFileSnapshot && sm.cfg.SourceType == "file" {
+		// If expired file snapshot is allowed, we override the age to a small value to prevent it from being considered expired immediately.
+		age = 60 * time.Second
+	}
 	if age > sm.cfg.ExpireAfter {
 		glog.Errorf("%s source %s generated at %s is older than ExpireAfter duration", sm.cfg.GetName(), snapshotSrc, snapshotTime.UTC().Format(time.RFC3339))
 		if !sm.cfg.RequireInitial {
@@ -825,7 +838,11 @@ func (sm *SnapshotManager[T]) snapshotFreshnessTime(snapshot *Snapshot[T]) (time
 	if err != nil {
 		return time.Time{}, err
 	}
-	return effectiveSnapshotFreshnessTime(snapshot, fs.ModTime()), nil
+	modime := fs.ModTime()
+	if sm.cfg.AllowExpiredFileSnapshot && sm.cfg.SourceType == "file" {
+		modime = time.Now().UTC()
+	}
+	return effectiveSnapshotFreshnessTime(snapshot, modime), nil
 }
 
 func effectiveSnapshotFreshnessTime[T any](snapshot *Snapshot[T], fallback time.Time) time.Time {

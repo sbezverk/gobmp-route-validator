@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "name": "rpki-ipv6-sequence-origin",
+  "description": "Inject 2001:db8:100::/48 and assert RPKI valid / matching_roa.",
+  "tags": [
+    "rpki",
+    "ipv6"
+  ],
+  "inject": {
+    "path": "/v1/routes",
+    "body": {
+      "address_family": "ipv6/unicast",
+      "action": "announce",
+      "nlri": {
+        "prefix": "2001:db8:100::/48"
+      },
+      "next_hops": [
+        "2001:db8:2:1::5"
+      ],
+      "as_path_segments": [
+        {
+          "type": "as_sequence",
+          "asns": [
+            64620,
+            65014
+          ]
+        }
+      ],
+      "origin": "igp"
+    }
+  },
+  "observe": {
+    "source": "kafka",
+    "topic": "gobmp.validated.unicast_prefix_v6",
+    "timeout": "120",
+    "match": {
+      "Outcome": [
+        {
+          "Validator": "rpki",
+          "State": "valid",
+          "Reason": "matching_roa",
+          "Error": null,
+          "Details": "2001:db8:100::/48"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "contains": {
+      "Route": {
+        "Action": "add",
+        "Prefix": "2001:db8:100::",
+        "PrefixLen": 48,
+        "IsIPv4": false,
+        "ASPathSegments": [
+          {
+            "type": 2,
+            "asns": [
+              50123
+            ]
+          },
+          {
+            "type": 2,
+            "asns": [
+              64620,
+              65014
+            ]
+          }
+        ]
+      },
+      "Outcome": [
+        {
+          "Validator": "rpki",
+          "State": "valid",
+          "Reason": "matching_roa"
+        }
+      ]
+    }
+  },
+  "cleanup": {
+    "path": "/v1/routes",
+    "body": {
+      "address_family": "ipv6/unicast",
+      "action": "withdraw",
+      "nlri": {
+        "prefix": "2001:db8:100::/48"
+      }
+    }
+  }
+}

@@ -5,9 +5,25 @@
 set -euo pipefail
 
 # XRd needs higher host kernel limits than a default Ubuntu install provides.
-# Run this once after boot, before starting the Docker Compose testbed.
+# Run this after boot, before starting the Docker Compose testbed. Module
+# loading is done on the host so it uses the host's modprobe and module tree.
 
-sudo modprobe br_netfilter || true
+bridge_nf_sysctl=/proc/sys/net/bridge/bridge-nf-call-iptables
+if [[ ! -e "${bridge_nf_sysctl}" ]]; then
+  if ! command -v modprobe >/dev/null 2>&1; then
+    echo "ERROR: modprobe is not installed on the host; install kmod and retry" >&2
+    exit 1
+  fi
+  if ! sudo modprobe br_netfilter; then
+    echo "ERROR: failed to load br_netfilter for kernel $(uname -r)" >&2
+    exit 1
+  fi
+fi
+
+if [[ ! -e "${bridge_nf_sysctl}" ]]; then
+  echo "ERROR: br_netfilter is unavailable for kernel $(uname -r); check that the host kernel module is installed" >&2
+  exit 1
+fi
 
 sudo sysctl -w net.bridge.bridge-nf-call-iptables=0
 sudo sysctl -w net.bridge.bridge-nf-call-ip6tables=0

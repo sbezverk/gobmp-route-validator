@@ -25,18 +25,22 @@ import (
 )
 
 var (
-	kafkaAddr      string
-	rpkiEnabled    bool
-	aspaEnabled    bool
-	aspaURL        string
-	aspaFile       string
-	aspaUseURL     bool
-	statsSrvAddr   string
-	syntheticAS    int
-	isSyntheticSrc bool
-	localRouteRole string
-	peerRouteRole  string
-	peerRoleCfg    string
+	kafkaAddr                string
+	rpkiEnabled              bool
+	rpkiURL                  string
+	rpkiUseURL               bool
+	rpkiFile                 string
+	aspaEnabled              bool
+	aspaURL                  string
+	aspaFile                 string
+	aspaUseURL               bool
+	statsSrvAddr             string
+	syntheticAS              int
+	isSyntheticSrc           bool
+	localRouteRole           string
+	peerRouteRole            string
+	peerRoleCfg              string
+	allowExpiredFileSnapshot bool
 )
 
 const statsStartupCheckTimeout = 250 * time.Millisecond
@@ -46,14 +50,18 @@ func init() {
 	flag.BoolVar(&rpkiEnabled, "rpki", true, "Enable RPKI validation (default: true)")
 	flag.BoolVar(&aspaEnabled, "aspa", true, "Enable ASPA validation (default: true)")
 	flag.StringVar(&aspaURL, "aspa-url", "https://rpki-validator.ripe.net/json?exclude=routeOrigins&exclude=routerKeys", "Comma separated Routinator JSON URLs with ASPA data")
+	flag.StringVar(&rpkiURL, "rpki-url", "https://rpki-validator.ripe.net/json?exclude=routeOrigins&exclude=routerKeys", "Comma separated Routinator JSON URLs with RPKI data")
 	flag.StringVar(&aspaFile, "aspa-file", "", "Path to a local ASPA JSON file (default: empty)")
+	flag.StringVar(&rpkiFile, "rpki-file", "", "Path to a local RPKI JSON file (default: empty)")
 	flag.BoolVar(&aspaUseURL, "aspa-use-url", true, "Use ASPA URL for fetching ASPA data (default: true), when false the local ASPA file will be used if provided")
+	flag.BoolVar(&rpkiUseURL, "rpki-use-url", true, "Use RPKI URL for fetching RPKI data (default: true), when false the local RPKI file will be used if provided")
 	flag.StringVar(&statsSrvAddr, "stats", ":8080", "Stats server address (default: :8080)")
 	flag.IntVar(&syntheticAS, "synthetic-as", 0, "Synthetic AS number (default: 0)")
 	flag.BoolVar(&isSyntheticSrc, "synthetic-src", false, "Enable synthetic source (default: false), when true then bgp updates are received from a non direct bgp source, example from bgpinjector")
 	flag.StringVar(&localRouteRole, "local-route-role", "", "Local role (default: empty), used to specify the role of the local BGP router, accepted values are: `customer`, `provider`, `peer`, `routeserver`, `routeserverclient`")
 	flag.StringVar(&peerRouteRole, "peer-route-role", "", "Peer role (default: empty), used to specify the role of the BGP peer, accepted values are: `customer`, `provider`, `peer`, `routeserver`, `routeserverclient`")
 	flag.StringVar(&peerRoleCfg, "peer-role-cfg", "", "YAML file (default: empty) mapping router IP, peer IP, and peer ASN to a local and peer route-role pair")
+	flag.BoolVar(&allowExpiredFileSnapshot, "allow-expired-file-snapshot", false, "Allow expired file snapshot (default: false), use for testing purposes ONLY")
 }
 
 func main() {
@@ -103,6 +111,14 @@ func main() {
 	afisafiProcessor[gobmptopics.UnicastMessageV4Topic] = &unicastip.UnicastIPProcessor{}
 	afisafiProcessor[gobmptopics.UnicastMessageV6Topic] = &unicastip.UnicastIPProcessor{}
 
+	// Check if expired file snapshot is allowed via command-line flag
+	expiredFileSnapshotAllowed := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "allow-expired-file-snapshot" {
+			expiredFileSnapshotAllowed = true
+		}
+	})
+
 	var rpkiValidator *rpki.Validator
 	var aspaValidator *aspa.Validator
 	var rpkiCfg rpki.ValidatorConfig
@@ -110,20 +126,37 @@ func main() {
 	validators := []validator.RouteValidator{}
 
 	if rpkiEnabled {
+		if !rpkiUseURL && rpkiFile == "" {
+			glog.Errorf("either RPKI URL must be used or a local RPKI file must be provided")
+			os.Exit(1)
+		}
+		if rpkiUseURL && rpkiURL == "" {
+			glog.Errorf("RPKI URL must be provided when rpki-use-url is true")
+			os.Exit(1)
+		}
+		if rpkiUseURL {
+			rpkiFile = "/tmp/vrps.cache.json"
+		}
 		rpkiCfg = rpki.ValidatorConfig{
 			SnapshotConfig: snapshot.SourceConfig{
-				Name:              "rpki-validator",
-				SourceType:        "url",
-				SourceFormat:      "json",
-				SourceFile:        "/tmp/vrps.cache.json",
-				SourceURLs:        []string{"https://rpki-validator.ripe.net/json"},
-				LoadRetryInterval: 1 * time.Minute,
-				RefreshInterval:   15 * time.Minute,
-				FetchTimeout:      120 * time.Second,
-				MaxResponseBytes:  256 * 1024 * 1024, // 256 MB
-				RequireInitial:    true,
-				StaleAfter:        1 * time.Hour,
-				ExpireAfter:       24 * time.Hour,
+				Name: "rpki-validator",
+				SourceType: func() string {
+					if rpkiUseURL {
+						return "url"
+					}
+					return "file"
+				}(),
+				SourceFormat:             "json",
+				SourceFile:               rpkiFile,
+				SourceURLs:               splitCSV(rpkiURL),
+				LoadRetryInterval:        1 * time.Minute,
+				RefreshInterval:          15 * time.Minute,
+				FetchTimeout:             120 * time.Second,
+				MaxResponseBytes:         256 * 1024 * 1024, // 256 MB
+				RequireInitial:           true,
+				StaleAfter:               1 * time.Hour,
+				ExpireAfter:              24 * time.Hour,
+				AllowExpiredFileSnapshot: expiredFileSnapshotAllowed,
 			},
 			LogInvalid: true,
 			LogValid:   true,
@@ -156,10 +189,6 @@ func main() {
 			glog.Errorf("ASPA URL must be provided when aspa-use-url is true")
 			os.Exit(1)
 		}
-		if aspaUseURL && aspaFile != "" {
-			glog.Errorf("ASPA file should not be provided when aspa-use-url is true")
-			os.Exit(1)
-		}
 		if aspaUseURL {
 			aspaFile = "/tmp/aspa.cache.json"
 		}
@@ -172,16 +201,17 @@ func main() {
 					}
 					return "file"
 				}(),
-				SourceFormat:      "json",
-				SourceFile:        aspaFile,
-				SourceURLs:        splitCSV(aspaURL),
-				LoadRetryInterval: 1 * time.Minute,
-				RefreshInterval:   15 * time.Minute,
-				FetchTimeout:      120 * time.Second,
-				MaxResponseBytes:  256 * 1024 * 1024,
-				StaleAfter:        1 * time.Hour,
-				ExpireAfter:       24 * time.Hour,
-				RequireInitial:    true,
+				SourceFormat:             "json",
+				SourceFile:               aspaFile,
+				SourceURLs:               splitCSV(aspaURL),
+				LoadRetryInterval:        1 * time.Minute,
+				RefreshInterval:          15 * time.Minute,
+				FetchTimeout:             120 * time.Second,
+				MaxResponseBytes:         256 * 1024 * 1024,
+				StaleAfter:               1 * time.Hour,
+				ExpireAfter:              24 * time.Hour,
+				RequireInitial:           true,
+				AllowExpiredFileSnapshot: expiredFileSnapshotAllowed,
 			},
 			IsSyntheticSrc: isSyntheticSrc,
 			SyntheticAS:    syntheticAS,

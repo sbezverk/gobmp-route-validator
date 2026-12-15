@@ -410,13 +410,14 @@ func TestNewSnapshotRejectsExpiredFallbackFile(t *testing.T) {
 	defer restoreHTTPClient()
 
 	sm := newTestManager(t, &SourceConfig{
-		Name:           "expired-snapshot",
-		SourceType:     "url",
-		SourceFormat:   "json",
-		SourceFile:     sourceFile,
-		SourceURLs:     []string{"https://example.com/snapshot.json"},
-		ExpireAfter:    time.Hour,
-		RequireInitial: true,
+		Name:                     "expired-snapshot",
+		SourceType:               "url",
+		SourceFormat:             "json",
+		SourceFile:               sourceFile,
+		SourceURLs:               []string{"https://example.com/snapshot.json"},
+		ExpireAfter:              time.Hour,
+		RequireInitial:           true,
+		AllowExpiredFileSnapshot: true,
 	})
 
 	snap, status, err := sm.newSnapshot(context.Background())
@@ -544,6 +545,43 @@ func TestManagerLoadsInitialSnapshotAndUpdatesStats(t *testing.T) {
 	}
 	if stats.SnapshotSwapsTotal != 1 {
 		t.Fatalf("SnapshotSwapsTotal = %d, want 1", stats.SnapshotSwapsTotal)
+	}
+}
+
+func TestManagerKeepsAllowedExpiredFileSnapshotAvailable(t *testing.T) {
+	sourceFile := writeTestSnapshotFile(t, t.TempDir(), "expired-manager.json", time.Now().UTC().Add(-48*time.Hour), []string{"fixture"})
+	sm := newTestManager(t, &SourceConfig{
+		Name:                     "expired-file-manager",
+		SourceType:               "file",
+		SourceFormat:             "json",
+		SourceFile:               sourceFile,
+		LoadRetryInterval:        10 * time.Millisecond,
+		RefreshInterval:          time.Hour,
+		StaleAfter:               time.Hour,
+		ExpireAfter:              2 * time.Minute,
+		RequireInitial:           true,
+		AllowExpiredFileSnapshot: true,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	if err := sm.Start(ctx); err != nil {
+		t.Fatalf("Start returned error: %v", err)
+	}
+	waitUntil(t, time.Second, func() bool {
+		return sm.GetStatsSnapshot().SnapshotRefreshSuccessTotal > 0
+	})
+
+	// An expired fixture used to start an already-fired expiry timer, causing
+	// the manager to discard and reload the same file continuously.
+	time.Sleep(50 * time.Millisecond)
+
+	snap, state := sm.Current()
+	if snap == nil || snap.Store == nil {
+		t.Fatalf("Current() returned snapshot=%+v, state=%s; want loaded snapshot", snap, state)
+	}
+	if got := sm.GetStatsSnapshot().SnapshotRefreshSuccessTotal; got != 1 {
+		t.Fatalf("SnapshotRefreshSuccessTotal = %d, want 1 without an expiry-triggered reload", got)
 	}
 }
 

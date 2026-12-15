@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "name": "rpki-final-confederation-set",
+  "description": "Inject 198.51.119.0/24 and assert RPKI unknown / origin_as_unknown.",
+  "tags": [
+    "rpki",
+    "ipv4"
+  ],
+  "inject": {
+    "path": "/v1/routes",
+    "body": {
+      "address_family": "ipv4/unicast",
+      "action": "announce",
+      "nlri": {
+        "prefix": "198.51.119.0/24"
+      },
+      "next_hops": [
+        "10.2.1.5"
+      ],
+      "as_path_segments": [
+        {
+          "type": "as_sequence",
+          "asns": [
+            64590
+          ]
+        },
+        {
+          "type": "as_confed_set",
+          "asns": [
+            65011,
+            65015
+          ]
+        }
+      ],
+      "origin": "igp"
+    }
+  },
+  "observe": {
+    "source": "kafka",
+    "topic": "gobmp.validated.unicast_prefix_v4",
+    "timeout": "120",
+    "match": {
+      "Outcome": [
+        {
+          "Validator": "rpki",
+          "State": "unknown",
+          "Reason": "origin_as_unknown",
+          "Error": null,
+          "Details": ""
+        }
+      ]
+    }
+  },
+  "expect": {
+    "contains": {
+      "Route": {
+        "Action": "add",
+        "Prefix": "198.51.119.0",
+        "PrefixLen": 24,
+        "IsIPv4": true,
+        "ASPathSegments": [
+          {
+            "type": 2,
+            "asns": [
+              50123
+            ]
+          },
+          {
+            "type": 2,
+            "asns": [
+              64590
+            ]
+          },
+          {
+            "type": 4,
+            "asns": [
+              65011,
+              65015
+            ]
+          }
+        ]
+      },
+      "Outcome": [
+        {
+          "Validator": "rpki",
+          "State": "unknown",
+          "Reason": "origin_as_unknown"
+        }
+      ]
+    }
+  },
+  "cleanup": {
+    "path": "/v1/routes",
+    "body": {
+      "address_family": "ipv4/unicast",
+      "action": "withdraw",
+      "nlri": {
+        "prefix": "198.51.119.0/24"
+      }
+    }
+  }
+}

@@ -68,6 +68,14 @@ func TestPublisherDrainsDeliveryCallbacks(t *testing.T) {
 				t.Errorf("message topic = %q, want %q", msg.Topic, testOutputTopic)
 			}
 		}
+		meta, ok := first.Metadata.(*MessageMetadata)
+		if !ok {
+			t.Fatalf("message metadata = %T, want *MessageMetadata", first.Metadata)
+		}
+		if meta.SourceTopic != testInputTopic || meta.SourcePartition != 2 || meta.SourceOffset != 41 {
+			t.Errorf("source metadata = (%q, %d, %d), want (%q, 2, 41)",
+				meta.SourceTopic, meta.SourcePartition, meta.SourceOffset, testInputTopic)
+		}
 		key, err := first.Key.Encode()
 		if err != nil || string(key) != testInputTopic+"::2::41" {
 			t.Errorf("message key = %q, %v", key, err)

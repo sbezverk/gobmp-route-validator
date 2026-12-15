@@ -1,0 +1,26 @@
+{
+  "address_family": "ipv4/unicast",
+  "action": "announce",
+  "nlri": {
+    "prefix": "198.51.112.0/24"
+  },
+  "next_hops": [
+    "10.2.1.5"
+  ],
+  "as_path_segments": [
+    {
+      "type": "as_sequence",
+      "asns": [
+        64520
+      ]
+    },
+    {
+      "type": "as_set",
+      "asns": [
+        65003,
+        65004
+      ]
+    }
+  ],
+  "origin": "igp"
+}
