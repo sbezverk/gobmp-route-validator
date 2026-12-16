@@ -1,0 +1,120 @@
+{
+  "schema_version": 1,
+  "name": "aspa-upstream-as-set-invalid",
+  "description": "AS_SET in the AS_PATH is Invalid for ASPA; roles are provider/customer.",
+  "tags": [
+    "aspa",
+    "upstream",
+    "ipv4"
+  ],
+  "inject": {
+    "path": "/v1/routes",
+    "body": {
+      "address_family": "ipv4/unicast",
+      "action": "announce",
+      "nlri": {
+        "prefix": "198.51.105.0/24"
+      },
+      "as_path_segments": [
+        {
+          "type": "as_sequence",
+          "asns": [
+            65530,
+            65520
+          ]
+        },
+        {
+          "type": "as_set",
+          "asns": [
+            65510,
+            65500
+          ]
+        }
+      ],
+      "origin": "igp"
+    }
+  },
+  "observe": {
+    "source": "kafka",
+    "topic": "gobmp.validated.unicast_prefix_v4",
+    "timeout": "120",
+    "match": {
+      "Outcome": [
+        {
+          "Validator": "rpki",
+          "State": "not_found",
+          "Reason": "no_covering_roa",
+          "Error": null,
+          "Details": "198.51.105.0/24"
+        },
+        {
+          "Validator": "aspa",
+          "State": "invalid",
+          "Reason": "unsupported_as_path_segment",
+          "Error": "route has AS_SET(65510, 65500) as segment 2 of 2 in AS path AS_SEQUENCE(50123, 65530, 65520) AS_SET(65510, 65500): AS_SET makes the AS path Invalid for ASPA verification",
+          "Details": {
+            "State": 2,
+            "InvalidPairs": null,
+            "UnknownPairs": null,
+            "UpstreamState": 0,
+            "DownstreamState": 0,
+            "SnapshotState": 0,
+            "Reason": "unsupported_as_path_segment"
+          }
+        }
+      ]
+    }
+  },
+  "expect": {
+    "contains": {
+      "Route": {
+        "Action": "add",
+        "Prefix": "198.51.105.0",
+        "PrefixLen": 24,
+        "IsIPv4": true,
+        "OriginAS": 65500,
+        "LocalRouteRole": 0,
+        "PeerRouteRole": 3,
+        "ASPathSegments": [
+          {
+            "type": 2,
+            "asns": [
+              50123
+            ]
+          },
+          {
+            "type": 2,
+            "asns": [
+              65530,
+              65520
+            ]
+          },
+          {
+            "type": 1,
+            "asns": [
+              65510,
+              65500
+            ]
+          }
+        ]
+      },
+      "Outcome": [
+        {
+          "Validator": "aspa",
+          "State": "invalid",
+          "Reason": "unsupported_as_path_segment"
+        }
+      ]
+    }
+  },
+  "cleanup": {
+    "path": "/v1/routes",
+    "body": {
+      "address_family": "ipv4/unicast",
+      "action": "withdraw",
+      "nlri": {
+        "prefix": "198.51.105.0/24"
+      }
+    }
+  }
+}

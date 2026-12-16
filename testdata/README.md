@@ -79,9 +79,11 @@ single origin ASN.
 
 If the testbed prepends synthetic AS `50123`, it does not change the RPKI origin
 for these cases because origin extraction uses the rightmost applicable path
-segment. The injector or router may reject or remove AS_SET and confederation
-segments on an ordinary eBGP session. If those cases cannot be preserved on the
-wire, test them with a confederation-capable topology or at the unit-test layer.
+segment. AS_SET and confederation segments are preserved on the wire by the
+XRd testbed router, but this is router-specific: other vendors or software
+versions may reject or remove them on an ordinary eBGP session. If those cases
+cannot be preserved on the wire, test them with a confederation-capable
+topology or at the unit-test layer.
 Missing paths, empty segments, malformed segment types, and inconsistent
 flattened `ASPath` versus `ASPathSegments` fields are internal message edge
 cases, not valid BGP injection scenarios; cover them at the unit-test layer.

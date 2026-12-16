@@ -73,6 +73,7 @@ const (
 	ValidationReasonValidatorNotInitialized  commontypes.ValidationReason = "validator_not_initialized"
 	ValidationReasonInvalidASPath            commontypes.ValidationReason = "invalid_as_path"
 	ValidationReasonUnsupportedASPathSegment commontypes.ValidationReason = "unsupported_as_path_segment"
+	ValidationReasonUnresolvedASTrans        commontypes.ValidationReason = "unresolved_as_trans"
 	ValidationReasonPeerASNMismatch          commontypes.ValidationReason = "peer_asn_mismatch"
 	ValidationReasonSyntheticASMissing       commontypes.ValidationReason = "synthetic_as_missing"
 	ValidationReasonSyntheticASOnlyPath      commontypes.ValidationReason = "synthetic_as_only_path"
@@ -110,8 +111,9 @@ type Route struct {
 	Prefix         string
 	PrefixLen      int
 	IsIPv4         bool
-	ASPath         []uint32
-	ASPathSegments []bgp.ASPathSegment
+	ASPath         commontypes.ASPath
+	PathFlags      commontypes.PathFlags
+	PathError      error // set by the caller when the effective AS path could not be built
 	PeerASN        uint32
 	RouterIP       netip.Addr
 	PeerIP         netip.Addr
@@ -395,13 +397,28 @@ func (v *Validator) Validate(route *Route) (result ValidationResult, err error) 
 			Reason: ValidationReasonInvalidASPath,
 		}, fmt.Errorf("route is nil")
 	}
-	for _, set := range route.ASPathSegments {
-		if set.Type == 1 || set.Type == 4 {
-			return ValidationResult{
-				State:  InvalidState,
-				Reason: ValidationReasonUnsupportedASPathSegment,
-			}, fmt.Errorf("route has AS_SET or AS_CONFED_SET in AS path")
+	if route.PathError != nil {
+		return ValidationResult{
+			State:  InvalidState,
+			Reason: ValidationReasonInvalidASPath,
+		}, fmt.Errorf("route has malformed AS path: %w", route.PathError)
+	}
+	// ASPA verification applies to eBGP sessions facing external ASes, where RFC 5065 section 5
+	// makes any AS_CONFED_* segment a malformed AS_PATH, and AS_SET is Invalid for ASPA.
+	for i, seg := range route.ASPath {
+		var why string
+		switch seg.Type {
+		case commontypes.SegmentTypeSet:
+			why = "AS_SET makes the AS path Invalid for ASPA verification"
+		case commontypes.SegmentTypeConfedSequence, commontypes.SegmentTypeConfedSet:
+			why = "confederation segments are a malformed AS_PATH from an external peer (RFC 5065 section 5)"
+		default:
+			continue
 		}
+		return ValidationResult{
+			State:  InvalidState,
+			Reason: ValidationReasonUnsupportedASPathSegment,
+		}, fmt.Errorf("route has %s as segment %d of %d in AS path %s: %s", seg, i+1, len(route.ASPath), route.ASPath, why)
 	}
 	if route.PeerASN == 0 {
 		return ValidationResult{
@@ -410,11 +427,24 @@ func (v *Validator) Validate(route *Route) (result ValidationResult, err error) 
 		}, fmt.Errorf("route has peer ASN 0")
 	}
 	peerASN := route.PeerASN
-	if len(route.ASPath) == 0 {
+	asPath, err := route.ASPath.Collapsed()
+	if err != nil {
+		return ValidationResult{
+			State:  InvalidState,
+			Reason: ValidationReasonUnsupportedASPathSegment,
+		}, err
+	}
+	if len(asPath) == 0 {
 		return ValidationResult{
 			State:  InvalidState,
 			Reason: ValidationReasonInvalidASPath,
 		}, fmt.Errorf("route has empty AS path")
+	}
+	if route.PathFlags.Has(commontypes.PathUnresolvedASTrans) {
+		return ValidationResult{
+			State:  UnknownState,
+			Reason: ValidationReasonUnresolvedASTrans,
+		}, nil
 	}
 	if v.cfg == nil || v.snapshotMgr == nil {
 		return ValidationResult{
@@ -422,13 +452,12 @@ func (v *Validator) Validate(route *Route) (result ValidationResult, err error) 
 			Reason: ValidationReasonValidatorNotInitialized,
 		}, ASPAErrValidatorNotInitialized
 	}
-	asPath := slices.Clone(route.ASPath)
 	if v.cfg.IsSyntheticSrc {
-		if route.ASPath[0] != uint32(v.cfg.SyntheticAS) {
+		if asPath[0] != uint32(v.cfg.SyntheticAS) {
 			return ValidationResult{
 				State:  InvalidState,
 				Reason: ValidationReasonSyntheticASMissing,
-			}, fmt.Errorf("route has AS path starting with %d, but synthetic AS is %d", route.ASPath[0], v.cfg.SyntheticAS)
+			}, fmt.Errorf("route has AS path starting with %d, but synthetic AS is %d", asPath[0], v.cfg.SyntheticAS)
 		}
 		// Removing the synthetic AS from the AS path for validation purposes
 		if len(asPath) == 1 {
@@ -655,8 +684,8 @@ func (v *Validator) effectivePeerASN(route *Route) uint32 {
 		return 0
 	}
 	if v.cfg != nil && v.cfg.IsSyntheticSrc {
-		if len(route.ASPath) > 1 && route.ASPath[0] == uint32(v.cfg.SyntheticAS) {
-			return route.ASPath[1]
+		if asns := route.ASPath.ASNs(); len(asns) > 1 && asns[0] == uint32(v.cfg.SyntheticAS) {
+			return asns[1]
 		}
 	}
 	return route.PeerASN
@@ -666,12 +695,13 @@ func (v *Validator) effectiveASPath(route *Route) []uint32 {
 	if v == nil || route == nil {
 		return nil
 	}
+	asns := route.ASPath.ASNs()
 	if v.cfg != nil && v.cfg.IsSyntheticSrc {
-		if len(route.ASPath) > 1 && route.ASPath[0] == uint32(v.cfg.SyntheticAS) {
-			return route.ASPath[1:]
+		if len(asns) > 1 && asns[0] == uint32(v.cfg.SyntheticAS) {
+			return asns[1:]
 		}
 	}
-	return route.ASPath
+	return asns
 }
 
 func (v *Validator) logValidationResult(route *Route, result ValidationResult, err error, duration time.Duration, normalizedASPath []uint32) {

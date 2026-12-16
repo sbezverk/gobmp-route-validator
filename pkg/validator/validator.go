@@ -21,41 +21,26 @@ func (v *RPKIRouteValidator) Name() string {
 	return "rpki"
 }
 
-type ASPathSegmentType uint8
-
-const (
-	ASSet            ASPathSegmentType = 1 // unordered set
-	ASSequence       ASPathSegmentType = 2 // ordered sequence
-	ASConfedSequence ASPathSegmentType = 3
-	ASConfedSet      ASPathSegmentType = 4
-)
-
+// effectiveOriginAS derives the origin AS of the route from its effective AS path (RFC 6811):
+// the last ASN of a final AS_SEQUENCE, no origin for a final AS_SET, and unknown when the origin
+// cannot be determined, as for a confederation-only path or an unresolved AS_TRANS.
 func (v *RPKIRouteValidator) effectiveOriginAS(route *commontypes.RouteToInspect) (uint32, rpki.OriginASState) {
-	if len(route.ASPath) > 0 && len(route.ASPath) < len(route.ASPathSegments) {
-		return route.ASPath[len(route.ASPath)-1], rpki.OriginASValid
+	path, flags, err := commontypes.BuildEffectivePath(route)
+	if err != nil || len(path) == 0 {
+		return 0, rpki.OriginASInvalid
 	}
-
-	for i := len(route.ASPathSegments) - 1; i >= 0; i-- {
-		seg := route.ASPathSegments[i]
-		switch ASPathSegmentType(seg.Type) {
-		case ASConfedSequence, ASConfedSet:
+	asn, kind := path.Origin()
+	switch kind {
+	case commontypes.OriginASN:
+		if asn == commontypes.ASTrans && flags.Has(commontypes.PathUnresolvedASTrans) {
 			return 0, rpki.OriginASUnknown
-
-		case ASSequence:
-			if len(seg.ASNs) > 0 {
-				return seg.ASNs[len(seg.ASNs)-1], rpki.OriginASValid
-			}
-
-		case ASSet:
-			if len(seg.ASNs) > 0 {
-				return 0, rpki.OriginASNone // Passing sentinel value for AS set, which will be interpreted by RPKI as Origin NONE
-			}
-
-		default:
-			return 0, rpki.OriginASInvalid
 		}
+		return asn, rpki.OriginASValid
+	case commontypes.OriginASSet:
+		return 0, rpki.OriginASNone // Interpreted by RPKI as Origin NONE
+	default:
+		return 0, rpki.OriginASUnknown
 	}
-	return 0, rpki.OriginASInvalid
 }
 
 func (v *RPKIRouteValidator) Validate(ctx context.Context, route *commontypes.RouteToInspect) commontypes.ValidationOutcome {
@@ -74,9 +59,6 @@ func (v *RPKIRouteValidator) Validate(ctx context.Context, route *commontypes.Ro
 		}
 	}
 	originAS, state := v.effectiveOriginAS(route)
-	if state == rpki.OriginASInvalid || state == rpki.OriginASNone || state == rpki.OriginASUnknown {
-		originAS = route.OriginAS
-	}
 	result, err := v.Validator.Validate(&rpki.Route{
 		Prefix:        route.Prefix,
 		PrefixLen:     route.PrefixLen,
@@ -110,6 +92,7 @@ func (v *ASPARouteValidator) Validate(ctx context.Context, route *commontypes.Ro
 			Reason:    "route is nil",
 		}
 	}
+	path, flags, pathErr := commontypes.BuildEffectivePath(route)
 	result, err := v.Validator.Validate(&aspa.Route{
 		Prefix:         route.Prefix,
 		PrefixLen:      route.PrefixLen,
@@ -117,8 +100,9 @@ func (v *ASPARouteValidator) Validate(ctx context.Context, route *commontypes.Ro
 		PeerIP:         route.PeerIP,
 		PeerASN:        route.PeerASN,
 		IsIPv4:         route.IsIPv4,
-		ASPath:         route.ASPath,
-		ASPathSegments: route.ASPathSegments,
+		ASPath:         path,
+		PathFlags:      flags,
+		PathError:      pathErr,
 		LocalRouteRole: route.LocalRouteRole,
 		PeerRouteRole:  route.PeerRouteRole,
 	})

@@ -39,6 +39,7 @@ func (u *UnicastIPProcessor) GetRouteToInspect(msg []byte) (*commontypes.RouteTo
 		OriginAS:       m.OriginAS,
 		ASPath:         m.BaseAttributes.ASPath,
 		ASPathSegments: m.BaseAttributes.ASPathSegments,
+		AS4Path:        m.BaseAttributes.AS4Path,
 		PeerASN:        m.PeerASN,
 		PeerType:       m.PeerType,
 		PathID:         m.PathID,

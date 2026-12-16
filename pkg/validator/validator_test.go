@@ -9,6 +9,11 @@ import (
 )
 
 func TestEffectiveOriginAS(t *testing.T) {
+	seq := uint8(commontypes.SegmentTypeSequence)
+	set := uint8(commontypes.SegmentTypeSet)
+	confedSeq := uint8(commontypes.SegmentTypeConfedSequence)
+	confedSet := uint8(commontypes.SegmentTypeConfedSet)
+
 	tests := []struct {
 		name      string
 		route     *commontypes.RouteToInspect
@@ -18,72 +23,133 @@ func TestEffectiveOriginAS(t *testing.T) {
 		{
 			name: "final sequence ASN",
 			route: &commontypes.RouteToInspect{
-				ASPath: []uint32{64500, 64501},
-				ASPathSegments: []bgp.ASPathSegment{
-					{Type: uint8(ASSequence), ASNs: []uint32{64500, 64501}},
-				},
+				ASPathSegments: []bgp.ASPathSegment{{Type: seq, ASNs: []uint32{64500, 64501}}},
+			},
+			wantASN: 64501, wantState: rpki.OriginASValid,
+		},
+		{
+			name: "prepended origin is the origin",
+			route: &commontypes.RouteToInspect{
+				ASPathSegments: []bgp.ASPathSegment{{Type: seq, ASNs: []uint32{64500, 64501, 64501}}},
 			},
 			wantASN: 64501, wantState: rpki.OriginASValid,
 		},
 		{
 			name: "final set has no single origin",
 			route: &commontypes.RouteToInspect{
-				ASPath: []uint32{64500, 64501},
-				ASPathSegments: []bgp.ASPathSegment{
-					{Type: uint8(ASSet), ASNs: []uint32{64500, 64501}},
-				},
+				ASPathSegments: []bgp.ASPathSegment{{Type: set, ASNs: []uint32{64500, 64501}}},
 			},
 			wantASN: 0, wantState: rpki.OriginASNone,
 		},
 		{
-			name: "trailing confederation sequence is unknown",
+			name: "final set after a sequence has no single origin and ignores OriginAS",
 			route: &commontypes.RouteToInspect{
-				ASPath: []uint32{64500, 64501},
 				ASPathSegments: []bgp.ASPathSegment{
-					{Type: uint8(ASSequence), ASNs: []uint32{64500}},
-					{Type: uint8(ASConfedSequence), ASNs: []uint32{64501}},
+					{Type: seq, ASNs: []uint32{64500}},
+					{Type: set, ASNs: []uint32{64501, 64502}},
+				},
+				OriginAS: 64502,
+			},
+			wantASN: 0, wantState: rpki.OriginASNone,
+		},
+		{
+			name: "leading confederation sequence does not affect the origin",
+			route: &commontypes.RouteToInspect{
+				ASPathSegments: []bgp.ASPathSegment{
+					{Type: confedSeq, ASNs: []uint32{65001}},
+					{Type: seq, ASNs: []uint32{64500, 64501}},
+				},
+			},
+			wantASN: 64501, wantState: rpki.OriginASValid,
+		},
+		{
+			name: "confederation only path is unknown",
+			route: &commontypes.RouteToInspect{
+				ASPathSegments: []bgp.ASPathSegment{
+					{Type: confedSeq, ASNs: []uint32{65001}},
+					{Type: confedSet, ASNs: []uint32{65002}},
 				},
 			},
 			wantASN: 0, wantState: rpki.OriginASUnknown,
 		},
 		{
-			name: "trailing confederation set is unknown",
+			name: "trailing confederation sequence has unknown origin",
 			route: &commontypes.RouteToInspect{
-				ASPath: []uint32{64500, 64501},
 				ASPathSegments: []bgp.ASPathSegment{
-					{Type: uint8(ASSequence), ASNs: []uint32{64500}},
-					{Type: uint8(ASConfedSet), ASNs: []uint32{64501}},
+					{Type: seq, ASNs: []uint32{64500}},
+					{Type: confedSeq, ASNs: []uint32{64501}},
 				},
 			},
 			wantASN: 0, wantState: rpki.OriginASUnknown,
 		},
 		{
-			name: "shorter flattened path takes precedence",
+			name: "confederation between sequences does not hide final sequence origin",
 			route: &commontypes.RouteToInspect{
-				ASPath: []uint32{64502},
 				ASPathSegments: []bgp.ASPathSegment{
-					{Type: uint8(ASSequence), ASNs: []uint32{64500}},
-					{Type: uint8(ASConfedSequence), ASNs: []uint32{64501}},
+					{Type: seq, ASNs: []uint32{64500}},
+					{Type: confedSeq, ASNs: []uint32{65001}},
+					{Type: seq, ASNs: []uint32{64501}},
 				},
 			},
-			wantASN: 64502, wantState: rpki.OriginASValid,
+			wantASN: 64501, wantState: rpki.OriginASValid,
 		},
 		{
-			name: "flattened path without segments is invalid state",
+			name: "segments take precedence over the flat path",
+			route: &commontypes.RouteToInspect{
+				ASPath:         []uint32{64502},
+				ASPathSegments: []bgp.ASPathSegment{{Type: seq, ASNs: []uint32{64500, 64501}}},
+			},
+			wantASN: 64501, wantState: rpki.OriginASValid,
+		},
+		{
+			name: "flat path without segments is treated as a sequence",
 			route: &commontypes.RouteToInspect{
 				ASPath:   []uint32{64500, 64501},
 				OriginAS: 64501,
 			},
+			wantASN: 64501, wantState: rpki.OriginASValid,
+		},
+		{
+			name:      "empty path is invalid",
+			route:     &commontypes.RouteToInspect{OriginAS: 64501},
+			wantASN:   0,
+			wantState: rpki.OriginASInvalid,
+		},
+		{
+			name: "unknown segment type is invalid",
+			route: &commontypes.RouteToInspect{
+				ASPathSegments: []bgp.ASPathSegment{{Type: 99, ASNs: []uint32{64501}}},
+			},
 			wantASN: 0, wantState: rpki.OriginASInvalid,
 		},
 		{
-			name: "unknown segment type is invalid state",
+			name: "ASN zero is invalid",
 			route: &commontypes.RouteToInspect{
-				ASPathSegments: []bgp.ASPathSegment{
-					{Type: 99, ASNs: []uint32{64501}},
-				},
+				ASPathSegments: []bgp.ASPathSegment{{Type: seq, ASNs: []uint32{64500, 0}}},
 			},
 			wantASN: 0, wantState: rpki.OriginASInvalid,
+		},
+		{
+			name: "AS_TRANS origin is resolved from AS4_PATH",
+			route: &commontypes.RouteToInspect{
+				ASPathSegments: []bgp.ASPathSegment{{Type: seq, ASNs: []uint32{64500, commontypes.ASTrans}}},
+				AS4Path:        []uint32{4200000000},
+			},
+			wantASN: 4200000000, wantState: rpki.OriginASValid,
+		},
+		{
+			name: "unresolved AS_TRANS origin is unknown",
+			route: &commontypes.RouteToInspect{
+				ASPathSegments: []bgp.ASPathSegment{{Type: seq, ASNs: []uint32{64500, commontypes.ASTrans}}},
+			},
+			wantASN: 0, wantState: rpki.OriginASUnknown,
+		},
+		{
+			name: "unresolved AS_TRANS before a known origin does not affect it",
+			route: &commontypes.RouteToInspect{
+				ASPathSegments: []bgp.ASPathSegment{{Type: seq, ASNs: []uint32{commontypes.ASTrans, 64501}}},
+			},
+			wantASN: 64501, wantState: rpki.OriginASValid,
 		},
 	}
 

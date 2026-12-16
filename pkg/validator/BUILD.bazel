@@ -1,4 +1,4 @@
-load("@rules_go//go:def.bzl", "go_library")
+load("@rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
     name = "validator",
@@ -9,5 +9,24 @@ go_library(
         "//pkg/common_types",
         "//pkg/rpki",
         "//pkg/aspa",
+    ],
+)
+
+go_test(
+    name = "validator_test",
+    srcs = [
+        "as4_path_integration_test.go",
+        "aspa_fixture_outcome_test.go",
+        "validator_test.go",
+    ],
+    embed = [":validator"],
+    deps = [
+        "@com_github_sbezverk_gobmp//pkg/bgp",
+        "@com_github_sbezverk_gobmp//pkg/message",
+        "//pkg/afisafi_processor/unicast_ip",
+        "//pkg/aspa",
+        "//pkg/common_types",
+        "//pkg/rpki",
+        "//pkg/snapshot",
     ],
 )
