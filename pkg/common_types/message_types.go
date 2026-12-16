@@ -31,6 +31,8 @@ type InspectionEnvelope struct {
 
 type RouteToInspect struct {
 	Action         string
+	AFI            uint16
+	SAFI           uint8
 	Prefix         string
 	PrefixLen      int
 	IsIPv4         bool

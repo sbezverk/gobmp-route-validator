@@ -31,8 +31,19 @@ func (u *UnicastIPProcessor) GetRouteToInspect(msg []byte) (*commontypes.RouteTo
 	if m.BaseAttributes == nil {
 		return nil, commontypes.ErrMessageBaseAttrsEmpty
 	}
+	if m.AFI != 1 && m.AFI != 2 {
+		return nil, nil
+	}
+	if m.SAFI != 1 {
+		return nil, nil
+	}
+	if m.IsAdjRIBOut || m.IsLocRIB || m.IsLocRIBFiltered {
+		return nil, nil
+	}
 	route := &commontypes.RouteToInspect{
 		Action:         m.Action,
+		AFI:            m.AFI,
+		SAFI:           m.SAFI,
 		Prefix:         m.Prefix,
 		PrefixLen:      int(m.PrefixLen),
 		IsIPv4:         m.IsIPv4,
