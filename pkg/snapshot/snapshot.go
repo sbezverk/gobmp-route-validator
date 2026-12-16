@@ -94,6 +94,9 @@ type SnapshotManager[T any] struct {
 	snapshotRefreshFailureTotal                atomic.Int64
 	snapshotRefreshDurationSeconds             atomic.Int64
 	snapshotRefreshLastSuccessTimestampSeconds atomic.Int64
+	snapshotExpiresTotal                       atomic.Int64
+	snapshotCandidatesBuildSuccessTotal        atomic.Int64
+	snapshotCandidatesBuildFailureTotal        atomic.Int64
 }
 
 type SnapshotStats struct {
@@ -105,6 +108,9 @@ type SnapshotStats struct {
 	SnapshotRefreshFailureTotal                int    `json:"snapshot_refresh_failure_total"`
 	SnapshotRefreshDurationSeconds             int    `json:"snapshot_refresh_duration_seconds"`
 	SnapshotRefreshLastSuccessTimestampSeconds int    `json:"snapshot_refresh_last_success_timestamp_seconds"`
+	SnapshotExpiresTotal                       int    `json:"snapshot_expires_total"`
+	SnapshotCandidatesBuildSuccessTotal        int    `json:"snapshot_candidates_build_success_total"`
+	SnapshotCandidatesBuildFailureTotal        int    `json:"snapshot_candidates_build_failure_total"`
 }
 
 func (sm *SnapshotManager[T]) GetStatsSnapshot() SnapshotStats {
@@ -125,6 +131,9 @@ func (sm *SnapshotManager[T]) GetStatsSnapshot() SnapshotStats {
 		SnapshotRefreshFailureTotal:                int(sm.snapshotRefreshFailureTotal.Load()),
 		SnapshotRefreshDurationSeconds:             int(sm.snapshotRefreshDurationSeconds.Load()),
 		SnapshotRefreshLastSuccessTimestampSeconds: int(sm.snapshotRefreshLastSuccessTimestampSeconds.Load()),
+		SnapshotExpiresTotal:                       int(sm.snapshotExpiresTotal.Load()),
+		SnapshotCandidatesBuildSuccessTotal:        int(sm.snapshotCandidatesBuildSuccessTotal.Load()),
+		SnapshotCandidatesBuildFailureTotal:        int(sm.snapshotCandidatesBuildFailureTotal.Load()),
 	}
 	return stats
 }
@@ -250,9 +259,14 @@ func (sm *SnapshotManager[T]) manager(ctx context.Context) {
 		glog.Infof("%s snapshot manager running: source_type=%s source_file=%s refresh_interval=%s load_retry_interval=%s stale_after=%s expire_after=%s", sm.cfg.GetName(),
 			sm.cfg.SourceType, sm.cfg.SourceFile, sm.cfg.RefreshInterval, sm.cfg.LoadRetryInterval, sm.cfg.StaleAfter, sm.cfg.ExpireAfter)
 	}
+	var candidateSnapshot *Snapshot[T]
+	var candidateStatus SnapshotState
+	var candidateRefreshStarted time.Time
 start:
 	// Main life cycle loop of the validator manager. It is responsible for loading and refreshing the snapshot of the validator.
 	for {
+		candidateSnapshot = nil
+		candidateStatus = SnapshotUnavailable
 		// If the snapshot initially has not been loaded, we need to load it first
 		if sm.current.Load() == nil || sm.current.Load().Store == nil {
 			if glog.V(5) {
@@ -321,14 +335,61 @@ start:
 			refreshTimer := time.NewTimer(sm.cfg.RefreshInterval)
 			staleTimer := time.NewTimer(snapshotTimerDuration(snapshotGenTime, sm.cfg.StaleAfter))
 			expireTimer := time.NewTimer(snapshotTimerDuration(snapshotGenTime, sm.cfg.ExpireAfter))
+			beforeExpireLead := makeBeforeExpireLead(sm.cfg.ExpireAfter)
+			makeBeforeExpireTimer := time.NewTimer(time.Hour)
+			resetMakeBeforeExpireTimer(makeBeforeExpireTimer, snapshotGenTime, sm.cfg.ExpireAfter)
 			if glog.V(5) {
 				glog.Infof("%s manager entering refresh loop: source_file=%s freshness_time=%s refresh_interval=%s stale_after=%s expire_after=%s",
 					sm.cfg.GetName(), sm.cfg.SourceFile, snapshotGenTime.UTC().Format(time.RFC3339), sm.cfg.RefreshInterval, sm.cfg.StaleAfter, sm.cfg.ExpireAfter)
 			}
 			for {
 				select {
+				case <-makeBeforeExpireTimer.C:
+					makeBeforeExpireTimer.Stop()
+					if glog.V(5) {
+						glog.Infof("%s snapshot will expire soon: source_file=%s expire_after=%s", sm.cfg.GetName(), sm.cfg.SourceFile, sm.cfg.ExpireAfter)
+					}
+					candidateRefreshStarted = time.Now()
+					candidateSnapshot, candidateStatus, err = sm.newSnapshot(ctx)
+					if err != nil {
+						sm.snapshotCandidatesBuildFailureTotal.Add(1)
+						glog.Errorf("%s failed to build candidate snapshot: %v before it expires\n", sm.cfg.GetName(), err)
+					} else {
+						sm.snapshotCandidatesBuildSuccessTotal.Add(1)
+					}
 				case <-expireTimer.C:
-					// Snapshot has expired, we need to reload it
+					// Snapshot has expired, checking if a candidate snapshot is available before marking it as expired
+					if candidateSnapshot != nil {
+						candidateSnapshotGenTime, err := sm.snapshotFreshnessTime(candidateSnapshot)
+						if err == nil {
+							if sm.cfg.AllowExpiredFileSnapshot && sm.cfg.SourceType == "file" {
+								glog.Warningf("%s source %s is using an expired file snapshot", sm.cfg.GetName(), sm.cfg.SourceFile)
+								candidateSnapshotGenTime = time.Now().UTC()
+							}
+							if time.Now().Before(candidateSnapshotGenTime.Add(sm.cfg.ExpireAfter)) {
+								sm.current.Store(candidateSnapshot)
+								installedStatus := candidateStatus
+								sm.status.Store(&installedStatus)
+								sm.recordSnapshotLoadSuccess(candidateRefreshStarted)
+								resetTimer(staleTimer, snapshotTimerDuration(candidateSnapshotGenTime, sm.cfg.StaleAfter))
+								resetTimer(expireTimer, snapshotTimerDuration(candidateSnapshotGenTime, sm.cfg.ExpireAfter))
+								if candidateSnapshotGenTime.After(snapshotGenTime) {
+									resetMakeBeforeExpireTimer(makeBeforeExpireTimer, candidateSnapshotGenTime, sm.cfg.ExpireAfter)
+								}
+								if glog.V(5) {
+									glog.Infof("%s manager refreshed snapshot: status=%s entries=%d source_file=%s", sm.cfg.GetName(),
+										sm.getSnapshotStatus().String(), candidateSnapshot.EntriesCount, sm.cfg.SourceFile)
+								}
+								candidateSnapshot = nil
+								candidateStatus = SnapshotUnavailable
+								snapshotGenTime = candidateSnapshotGenTime
+								continue
+							}
+						}
+					}
+					candidateSnapshot = nil
+					candidateStatus = SnapshotUnavailable
+					sm.snapshotExpiresTotal.Add(1)
 					expireTimer.Stop()
 					refreshTimer.Stop()
 					staleTimer.Stop()
@@ -353,6 +414,46 @@ start:
 						glog.Infof("%s manager refreshing snapshot", sm.cfg.GetName())
 					}
 					refreshStarted := time.Now()
+					// Check if refresh timer was triggered within the make-before-expire lead of the expiry time
+					if beforeExpireLead > 0 && snapshotGenTime.Add(sm.cfg.ExpireAfter-beforeExpireLead).Before(time.Now()) {
+						glog.Warningf("%s refresh timer triggered close to expiry time", sm.cfg.GetName())
+						if candidateSnapshot != nil {
+							// Using candidate snapshot as it is already available and may still be valid
+							candidateSnapshotGenTime, err := sm.snapshotFreshnessTime(candidateSnapshot)
+							if err == nil {
+								if sm.cfg.AllowExpiredFileSnapshot && sm.cfg.SourceType == "file" {
+									glog.Warningf("%s source %s is using an expired file snapshot", sm.cfg.GetName(), sm.cfg.SourceFile)
+									candidateSnapshotGenTime = time.Now().UTC()
+								}
+								if time.Now().Before(candidateSnapshotGenTime.Add(sm.cfg.ExpireAfter)) {
+									sm.current.Store(candidateSnapshot)
+									installedStatus := candidateStatus
+									sm.status.Store(&installedStatus)
+									sm.recordSnapshotLoadSuccess(candidateRefreshStarted)
+									resetTimer(staleTimer, snapshotTimerDuration(candidateSnapshotGenTime, sm.cfg.StaleAfter))
+									resetTimer(expireTimer, snapshotTimerDuration(candidateSnapshotGenTime, sm.cfg.ExpireAfter))
+									if candidateSnapshotGenTime.After(snapshotGenTime) {
+										resetMakeBeforeExpireTimer(makeBeforeExpireTimer, candidateSnapshotGenTime, sm.cfg.ExpireAfter)
+									}
+									if glog.V(5) {
+										glog.Infof("%s manager refreshed snapshot: status=%s entries=%d source_file=%s", sm.cfg.GetName(),
+											sm.getSnapshotStatus().String(), candidateSnapshot.EntriesCount, sm.cfg.SourceFile)
+									}
+									candidateSnapshot = nil
+									candidateStatus = SnapshotUnavailable
+									snapshotGenTime = candidateSnapshotGenTime
+									refreshTimer = time.NewTimer(sm.cfg.RefreshInterval)
+									continue
+								}
+							}
+						}
+						// No candidate snapshot available, mark the snapshot as stale
+						candidateSnapshot = nil
+						candidateStatus = SnapshotUnavailable
+						state := SnapshotStale
+						sm.status.Store(&state)
+					}
+					// Normal refresh or if loading candiate snapshot did not succeed
 					newSnapshot, status, err := sm.newSnapshot(ctx)
 					if err != nil {
 						sm.snapshotRefreshFailureTotal.Add(1)
@@ -360,7 +461,7 @@ start:
 						glog.Errorf("%s failed to refresh snapshot: %v, using stale snapshot\n", sm.cfg.GetName(), err)
 					} else {
 						if newSnapshot != nil {
-							snapshotGenTime, err := sm.snapshotFreshnessTime(newSnapshot)
+							newSnapshotGenTime, err := sm.snapshotFreshnessTime(newSnapshot)
 							if err != nil {
 								sm.snapshotRefreshFailureTotal.Add(1)
 								refreshTimer.Stop()
@@ -372,13 +473,19 @@ start:
 							}
 							if sm.cfg.AllowExpiredFileSnapshot && sm.cfg.SourceType == "file" {
 								glog.Warningf("%s source %s is using an expired file snapshot", sm.cfg.GetName(), sm.cfg.SourceFile)
-								snapshotGenTime = time.Now().UTC()
+								newSnapshotGenTime = time.Now().UTC()
 							}
 							sm.current.Store(newSnapshot)
 							sm.status.Store(&status)
 							sm.recordSnapshotLoadSuccess(refreshStarted)
-							resetTimer(staleTimer, snapshotTimerDuration(snapshotGenTime, sm.cfg.StaleAfter))
-							resetTimer(expireTimer, snapshotTimerDuration(snapshotGenTime, sm.cfg.ExpireAfter))
+							resetTimer(staleTimer, snapshotTimerDuration(newSnapshotGenTime, sm.cfg.StaleAfter))
+							resetTimer(expireTimer, snapshotTimerDuration(newSnapshotGenTime, sm.cfg.ExpireAfter))
+							if newSnapshotGenTime.After(snapshotGenTime) {
+								resetMakeBeforeExpireTimer(makeBeforeExpireTimer, newSnapshotGenTime, sm.cfg.ExpireAfter)
+							}
+							snapshotGenTime = newSnapshotGenTime
+							candidateSnapshot = nil
+							candidateStatus = SnapshotUnavailable
 							if glog.V(5) {
 								glog.Infof("%s manager refreshed snapshot: status=%s entries=%d source_file=%s", sm.cfg.GetName(),
 									sm.getSnapshotStatus().String(), newSnapshot.EntriesCount, sm.cfg.SourceFile)
@@ -874,6 +981,42 @@ func effectiveSnapshotFreshnessTime[T any](snapshot *Snapshot[T], fallback time.
 		return snapshot.LoadedAt
 	}
 	return fallback
+}
+
+const (
+	makeBeforeExpireMaxLead = 3 * time.Minute
+	makeBeforeExpireMinLead = 10 * time.Second
+	makeBeforeExpireDivisor = 10
+)
+
+// makeBeforeExpireLead returns how long before the expiry deadline a candidate snapshot
+// should be built: 10% of expireAfter, capped at 3 minutes. It returns 0 when the lead
+// is shorter than 10 seconds, meaning the make-before-expire step should be disabled.
+func makeBeforeExpireLead(expireAfter time.Duration) time.Duration {
+	lead := expireAfter / makeBeforeExpireDivisor
+	if lead > makeBeforeExpireMaxLead {
+		lead = makeBeforeExpireMaxLead
+	}
+	if lead < makeBeforeExpireMinLead {
+		return 0
+	}
+	return lead
+}
+
+// resetMakeBeforeExpireTimer arms the timer to fire makeBeforeExpireLead before the
+// snapshot expires, or stops it when the make-before-expire step is disabled.
+func resetMakeBeforeExpireTimer(timer *time.Timer, freshnessTime time.Time, expireAfter time.Duration) {
+	lead := makeBeforeExpireLead(expireAfter)
+	if lead == 0 {
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		return
+	}
+	resetTimer(timer, snapshotTimerDuration(freshnessTime, expireAfter-lead))
 }
 
 func snapshotTimerDuration(snapshotTime time.Time, after time.Duration) time.Duration {

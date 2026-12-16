@@ -123,7 +123,7 @@ services:
     expose:
       - 5000
     hostname: gobmp
-    image: ${GOBMP_IMAGE:-ghcr.io/sbezverk/gobmp:route_roles}
+    image: ${GOBMP_IMAGE:-ghcr.io/sbezverk/gobmp:latest}
     # mem_limit: ${GOBMP_MEM_LIMIT:-512m}
     # memswap_limit: ${GOBMP_MEMSWAP_LIMIT:-512m}
     networks:
