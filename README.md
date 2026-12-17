@@ -49,43 +49,31 @@ duplicates. The validator applies no additional message-age cutoff.
 
 ### RPKI
 
-The RPKI validator downloads Routinator VRP JSON data, builds an in-memory BART
-prefix table, and evaluates the route prefix, prefix length, and origin ASN.
+The RPKI validator builds an in-memory BART prefix table from Validated ROA
+Payloads (VRPs) and evaluates the route prefix, prefix length, and origin ASN.
 Results distinguish matching ROAs, origin-AS mismatches, exceeded maximum
 lengths, and routes without a covering ROA.
 
-The default runtime configuration uses:
+To use your own relying party for RPKI, point `-rpki-url` at its Routinator
+JSON endpoint. The response must include route origins in `roas`. Choose a
+writable cache directory and a filename ending in `.json`.
 
-- URL: `https://rpki-validator.ripe.net/json`
-- Cache: `/tmp/vrps.cache.json`
-- Refresh interval: 15 minutes
-- Stale threshold: 1 hour
-- Expiry threshold: 24 hours
-- Maximum response size: 256 MiB
+```sh
+bazel run //cmd:cmd -- \
+  -rpki-url='https://rpki.example.net/json' \
+  -rpki-cache-file=/tmp/local-vrps.json
+```
+
+This changes only RPKI. ASPA continues to use its own configured source.
 
 ### ASPA
 
 The ASPA validator builds the union of authorized providers for every customer
 ASN and evaluates adjacent AS pairs according to the local and peer BGP role
-pair. Duplicate customer records are intentionally merged. The roles on the
-route take precedence, followed by the per-session YAML mapping and the
-configured global role pair.
-
-The default ASPA URL is the Routinator JSON endpoint with route-origin and
-router-key objects excluded:
-
-```text
-https://rpki-validator.ripe.net/json?exclude=routeOrigins&exclude=routerKeys
-```
-
-For deterministic testing or offline use, read a local Routinator-format JSON
-snapshot instead of fetching the URL:
-
-```sh
-bazel run //cmd:cmd -- \
-  -aspa-use-url=false \
-  -aspa-file=/path/to/aspa-fixture.json
-```
+pair. Duplicate customer records are intentionally merged. If either role is
+missing from the route, the validator looks up the pair in `-peer-role-cfg`
+using the router IP, peer IP, and peer ASN. If the pair remains incomplete,
+the role-based path check returns `unknown`.
 
 For RIS Live routes passed through `bgpinjector`, enable synthetic-source mode
 and provide the synthetic ASN. The validator removes that leading ASN before
@@ -93,21 +81,52 @@ performing ASPA validation.
 
 ## Snapshot Lifecycle
 
-RPKI and ASPA use the generic snapshot manager in `pkg/snapshot`. The command
-fetches both snapshot types over HTTP and uses local cache files. Each candidate
-is decoded, checked, and promoted only after all steps succeed. A failed refresh
-leaves the previous snapshot available until it expires.
+RPKI and ASPA download, cache, and refresh their snapshots independently.
+Both default to `https://rpki-validator.ripe.net/json`. Each validator trusts
+the configured relying party to validate RPKI objects. It checks the JSON
+snapshot but does not independently verify the underlying certificates or
+signatures. Use trusted HTTPS endpoints and keep each source's cache separate.
+
+Each validator tries its URLs in order until a download succeeds. If all
+downloads fail, it can load an unexpired cache as `stale`. A successful
+download must pass decoding and validation before it replaces the cache.
+If a refresh fails, the validator can continue using its installed snapshot
+until it expires.
+
+Both validators refresh every 15 minutes. Each download has a 2-minute
+timeout and a 256 MiB response limit.
 
 Snapshot states are:
 
 - `fresh`: installed and within the stale threshold.
-- `stale`: installed and still usable, but older than the stale threshold.
-- `expired`: too old to use.
+- `stale`: still usable, but older than 1 hour or loaded from the fallback cache.
+- `expired`: older than 24 hours and no longer usable.
 - `unavailable`: no usable snapshot is installed.
 
-Unavailable validators do not stop Kafka processing. Their validation results
-report that validation was not performed while the snapshot manager retries the
-load.
+Kafka processing starts without waiting for the first snapshot. If no usable
+snapshot is available, the manager retries the initial load every minute.
+During that time, RPKI reports `State: unknown` with `Reason: snapshot_unavailable`.
+The `not_found` result requires a usable snapshot with no covering ROA.
+
+### Local snapshots for testing
+
+Each validator can read a local Routinator JSON file independently. To use
+both bundled fixtures, run this command from the repository root.
+
+```sh
+bazel run //cmd:cmd -- \
+  -rpki-use-url=false \
+  -rpki-file="$PWD/testdata/rpki-integration-fixture.json" \
+  -aspa-use-url=false \
+  -aspa-file="$PWD/testdata/aspa-integration-fixture.json" \
+  -allow-expired-file-snapshot
+```
+
+The fixtures have fixed timestamps. For repeatable tests, the presence of
+`-allow-expired-file-snapshot` allows expired local files for either validator.
+Omit the flag entirely to enforce expiry, since even specifying `=false`
+enables the override. URL downloads and their fallback caches always retain
+the normal expiry checks.
 
 ## Run
 
@@ -137,10 +156,15 @@ To print the command's help, run `bazel run //cmd:cmd -- -h`.
 | --- | --- | --- |
 | `-kafka` | `127.0.0.1:9092` | Comma-separated Kafka brokers. |
 | `-rpki` | `true` | Enable RPKI origin validation. |
+| `-rpki-url` | `https://rpki-validator.ripe.net/json` | Comma-separated HTTPS URLs for Routinator JSON containing `roas`. |
+| `-rpki-use-url` | `true` | Fetch from `-rpki-url`. Set to `false` to read `-rpki-file`. |
+| `-rpki-file` | empty | Local RPKI snapshot (`.json`). Required in file mode. |
+| `-rpki-cache-file` | `/tmp/vrps.cache.json` | RPKI download and fallback cache in URL mode. The path must end in `.json`. |
 | `-aspa` | `true` | Enable ASPA path validation. |
-| `-aspa-url` | `https://rpki-validator.ripe.net/json?exclude=routeOrigins&exclude=routerKeys` | Comma-separated Routinator ASPA JSON URLs. Quote values that contain shell metacharacters. |
+| `-aspa-url` | `https://rpki-validator.ripe.net/json` | Comma-separated HTTPS URLs for Routinator JSON containing `aspas`. |
 | `-aspa-file` | empty | Local Routinator-format ASPA JSON file. Use with `-aspa-use-url=false`. |
 | `-aspa-use-url` | `true` | Fetch from ASPA URLs and cache at `/tmp/aspa.cache.json`; set `false` to read `-aspa-file`. |
+| `-allow-expired-file-snapshot` | omitted | Testing only. Allow expired RPKI and ASPA snapshots in file mode. Omit to enforce expiry. |
 | `-stats` | `:8080` | Statistics server listen address. |
 | `-peer-role-cfg` | empty | YAML file mapping router IP, peer IP, and peer ASN to a local and peer route-role pair. |
 | `-synthetic-src` | `false` | Enable synthetic-source handling for ASPA. |

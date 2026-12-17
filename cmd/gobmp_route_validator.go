@@ -39,6 +39,7 @@ var (
 	isSyntheticSrc           bool
 	peerRoleCfg              string
 	allowExpiredFileSnapshot bool
+	rpkiCacheFile            string
 )
 
 const statsStartupCheckTimeout = 250 * time.Millisecond
@@ -47,8 +48,8 @@ func init() {
 	flag.StringVar(&kafkaAddr, "kafka", "127.0.0.1:9092", "Kafka server address (default: 127.0.0.1:9092)")
 	flag.BoolVar(&rpkiEnabled, "rpki", true, "Enable RPKI validation (default: true)")
 	flag.BoolVar(&aspaEnabled, "aspa", true, "Enable ASPA validation (default: true)")
-	flag.StringVar(&aspaURL, "aspa-url", "https://rpki-validator.ripe.net/json?exclude=routeOrigins&exclude=routerKeys", "Comma separated Routinator JSON URLs with ASPA data")
-	flag.StringVar(&rpkiURL, "rpki-url", "https://rpki-validator.ripe.net/json?exclude=routeOrigins&exclude=routerKeys", "Comma separated Routinator JSON URLs with RPKI data")
+	flag.StringVar(&aspaURL, "aspa-url", "https://rpki-validator.ripe.net/json", "Comma separated Routinator JSON URLs with ASPA data")
+	flag.StringVar(&rpkiURL, "rpki-url", "https://rpki-validator.ripe.net/json", "Comma separated Routinator JSON URLs with RPKI data")
 	flag.StringVar(&aspaFile, "aspa-file", "", "Path to a local ASPA JSON file (default: empty)")
 	flag.StringVar(&rpkiFile, "rpki-file", "", "Path to a local RPKI JSON file (default: empty)")
 	flag.BoolVar(&aspaUseURL, "aspa-use-url", true, "Use ASPA URL for fetching ASPA data (default: true), when false the local ASPA file will be used if provided")
@@ -58,12 +59,13 @@ func init() {
 	flag.BoolVar(&isSyntheticSrc, "synthetic-src", false, "Enable synthetic source (default: false), when true then bgp updates are received from a non direct bgp source, example from bgpinjector")
 	flag.StringVar(&peerRoleCfg, "peer-role-cfg", "", "YAML file (default: empty) mapping router IP, peer IP, and peer ASN to a local and peer route-role pair")
 	flag.BoolVar(&allowExpiredFileSnapshot, "allow-expired-file-snapshot", false, "Allow expired file snapshot (default: false), use for testing purposes ONLY")
+	flag.StringVar(&rpkiCacheFile, "rpki-cache-file", "/tmp/vrps.cache.json", "Path to the RPKI cache file (default: /tmp/vrps.cache.json)")
 }
 
 func main() {
 	logo := `
 	+-----------------------------------------------+
-	| gobmp-route-validator                  v0.1.0 |
+	| gobmp-route-validator                  v0.1.1 |
 	| Developed and maintained by Serguei Bezverkhi |
 	| sbezverk@cisco.com                            |
 	+-----------------------------------------------+
@@ -130,8 +132,15 @@ func main() {
 			glog.Errorf("RPKI URL must be provided when rpki-use-url is true")
 			os.Exit(1)
 		}
+		if strings.TrimSpace(rpkiCacheFile) == "" {
+			rpkiCacheFile = "/tmp/vrps.cache.json"
+		}
+		if !strings.HasSuffix(rpkiCacheFile, ".json") {
+			glog.Errorf("RPKI cache file must have .json extension")
+			os.Exit(1)
+		}
 		if rpkiUseURL {
-			rpkiFile = "/tmp/vrps.cache.json"
+			rpkiFile = rpkiCacheFile
 		}
 		rpkiCfg = rpki.ValidatorConfig{
 			SnapshotConfig: snapshot.SourceConfig{

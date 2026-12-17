@@ -138,10 +138,10 @@ services:
       - -stats=:8099
       - "-aspa=${VALIDATOR_ASPA_ENABLED:-true}"
       - "-aspa-use-url=${VALIDATOR_USE_URL:-false}"
-      - "-aspa-url=${ASPA_URL:-https://rpki-validator.ripe.net/json?exclude=routeOrigins&exclude=routerKeys}"
+      - "-aspa-url=${ASPA_URL:-https://rpki-validator.ripe.net/json}"
       - "-aspa-file=${ASPA_FILE:-/tmp/aspa-integration-fixture.json}"
       - "-rpki-use-url=${VALIDATOR_USE_URL:-false}"
-      - "-rpki-url=${RPKI_URL:-https://rpki-validator.ripe.net/json?exclude=routeOrigins&exclude=routerKeys}"
+      - "-rpki-url=${RPKI_URL:-https://rpki-validator.ripe.net/json}"
       - "-rpki-file=${RPKI_FILE:-/tmp/rpki-integration-fixture.json}"
       - -allow-expired-file-snapshot
       - -synthetic-src=true
