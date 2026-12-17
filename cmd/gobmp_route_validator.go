@@ -37,8 +37,6 @@ var (
 	statsSrvAddr             string
 	syntheticAS              int
 	isSyntheticSrc           bool
-	localRouteRole           string
-	peerRouteRole            string
 	peerRoleCfg              string
 	allowExpiredFileSnapshot bool
 )
@@ -58,8 +56,6 @@ func init() {
 	flag.StringVar(&statsSrvAddr, "stats", ":8080", "Stats server address (default: :8080)")
 	flag.IntVar(&syntheticAS, "synthetic-as", 0, "Synthetic AS number (default: 0)")
 	flag.BoolVar(&isSyntheticSrc, "synthetic-src", false, "Enable synthetic source (default: false), when true then bgp updates are received from a non direct bgp source, example from bgpinjector")
-	flag.StringVar(&localRouteRole, "local-route-role", "", "Local role (default: empty), used to specify the role of the local BGP router, accepted values are: `customer`, `provider`, `peer`, `routeserver`, `routeserverclient`")
-	flag.StringVar(&peerRouteRole, "peer-route-role", "", "Peer role (default: empty), used to specify the role of the BGP peer, accepted values are: `customer`, `provider`, `peer`, `routeserver`, `routeserverclient`")
 	flag.StringVar(&peerRoleCfg, "peer-role-cfg", "", "YAML file (default: empty) mapping router IP, peer IP, and peer ASN to a local and peer route-role pair")
 	flag.BoolVar(&allowExpiredFileSnapshot, "allow-expired-file-snapshot", false, "Allow expired file snapshot (default: false), use for testing purposes ONLY")
 }
@@ -226,19 +222,7 @@ func main() {
 				os.Exit(1)
 			}
 		}
-		if err := aspa.CheckRouteRole(peerRouteRole); err != nil {
-			glog.Errorf("invalid peer role configuration: %v", err)
-			os.Exit(1)
-		}
-		if err := aspa.CheckRouteRole(localRouteRole); err != nil {
-			glog.Errorf("invalid local role configuration: %v", err)
-			os.Exit(1)
-		}
-		if err := aspa.CheckRoleCompatibility(peerRouteRole, localRouteRole); err != nil {
-			glog.Errorf("incompatible peer and local roles: %v", err)
-			os.Exit(1)
-		}
-		ref, err := aspa.NewRouteRoleReference(rrCfg, localRouteRole, peerRouteRole)
+		ref, err := aspa.NewRouteRoleReference(rrCfg)
 		if err != nil {
 			glog.Errorf("failed to create route role reference: %v", err)
 			os.Exit(1)

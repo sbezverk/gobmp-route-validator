@@ -469,6 +469,22 @@ func (v *Validator) Validate(route *Route) (result ValidationResult, err error) 
 		asPath = asPath[1:]
 		peerASN = asPath[0]
 	}
+	routeState := UnknownState
+	routeRoleTuple := RouteRolesTuple{route.LocalRouteRole, route.PeerRouteRole}
+	if routeRoleTuple.LocalRole == nil || routeRoleTuple.PeerRole == nil {
+		// No explicit route role for either local or peer, try to get it from the reference store.
+		if v.cfg.RouteRoleRef != nil {
+			key, err := MakeRouteRoleReferenceKey(route.RouterIP.String(), route.PeerIP.String(), route.PeerASN)
+			if err != nil {
+				return ValidationResult{}, fmt.Errorf("failed to make route role reference key: %v", err)
+			}
+			if rrt, err := v.cfg.RouteRoleRef.GetEffectiveRouteRole(key); err == nil {
+				if rrt != nil {
+					routeRoleTuple = *rrt
+				}
+			}
+		}
+	}
 	for i, asn := range asPath {
 		if asn == 0 {
 			return ValidationResult{
@@ -478,10 +494,19 @@ func (v *Validator) Validate(route *Route) (result ValidationResult, err error) 
 		}
 	}
 	if peerASN != asPath[0] {
-		return ValidationResult{
-			State:  InvalidState,
-			Reason: ValidationReasonPeerASNMismatch,
-		}, fmt.Errorf("route has peer ASN %d, but AS path starts with %d", peerASN, asPath[0])
+		if routeRoleTuple.LocalRole != nil && routeRoleTuple.PeerRole != nil {
+			if *routeRoleTuple.LocalRole != bgp.BGPRoleRSClient || *routeRoleTuple.PeerRole != bgp.BGPRoleRS {
+				return ValidationResult{
+					State:  InvalidState,
+					Reason: ValidationReasonPeerASNMismatch,
+				}, fmt.Errorf("route has peer ASN %d, but AS path starts with %d", peerASN, asPath[0])
+			}
+		} else {
+			return ValidationResult{
+				State:  InvalidState,
+				Reason: ValidationReasonPeerASNMismatch,
+			}, fmt.Errorf("route has peer ASN %d, but AS path starts with %d", peerASN, asPath[0])
+		}
 	}
 	asPath = v.prepareASPath(asPath)
 	normalizedASPath = asPath
@@ -590,22 +615,6 @@ func (v *Validator) Validate(route *Route) (result ValidationResult, err error) 
 				CustomerAS: asPath[j],
 				ProviderAS: asPath[j-1],
 			})
-		}
-	}
-	routeState := UnknownState
-	routeRoleTuple := RouteRolesTuple{route.LocalRouteRole, route.PeerRouteRole}
-	if routeRoleTuple.LocalRole == nil || routeRoleTuple.PeerRole == nil {
-		// No explicit route role for either local or peer, try to get it from the reference store.
-		if v.cfg.RouteRoleRef != nil {
-			key, err := MakeRouteRoleReferenceKey(route.RouterIP.String(), route.PeerIP.String(), route.PeerASN)
-			if err != nil {
-				return ValidationResult{}, fmt.Errorf("failed to make route role reference key: %v", err)
-			}
-			if rrt, err := v.cfg.RouteRoleRef.GetEffectiveRouteRole(key); err == nil {
-				if rrt != nil {
-					routeRoleTuple = *rrt
-				}
-			}
 		}
 	}
 	if routeRoleTuple.LocalRole == nil || routeRoleTuple.PeerRole == nil {

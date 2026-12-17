@@ -212,27 +212,19 @@ var _ RouteRoleReference = &routeRoleReference{}
 
 type routeRoleReference struct {
 	// Entries are keyd by a combination of router and peer address in the format "local|peer"
-	entries  map[string]RouteRolesTuple
-	fallback RouteRolesTuple
+	entries map[string]RouteRolesTuple
 }
 
 func (r *routeRoleReference) GetEffectiveRouteRole(key string) (*RouteRolesTuple, error) {
 	if val, ok := r.entries[key]; ok {
 		return &val, nil
 	}
-	if r.fallback.LocalRole != nil && r.fallback.PeerRole != nil {
-		return &r.fallback, nil
-	}
 	return nil, commontypes.ErrRouteRoleReferenceNotFound
 }
 
-func NewRouteRoleReference(cfg *RouteRolesConfig, localRouteRole, peerRouteRole string) (RouteRoleReference, error) {
-	if localRouteRole == "" != (peerRouteRole == "") {
-		return nil, fmt.Errorf("either both local and peer route roles must be specified or neither")
-	}
+func NewRouteRoleReference(cfg *RouteRolesConfig) (RouteRoleReference, error) {
 	reference := &routeRoleReference{
-		entries:  make(map[string]RouteRolesTuple),
-		fallback: RouteRolesTuple{},
+		entries: make(map[string]RouteRolesTuple),
 	}
 	if cfg != nil {
 		for _, entry := range cfg.Entries {
@@ -264,26 +256,6 @@ func NewRouteRoleReference(cfg *RouteRolesConfig, localRouteRole, peerRouteRole 
 				}
 			}
 		}
-	}
-	reference.fallback = RouteRolesTuple{
-		LocalRole: nil,
-		PeerRole:  nil,
-	}
-	localRouteRole = strings.TrimSpace(strings.ToLower(localRouteRole))
-	if localRouteRole != "" {
-		lr, err := RouteRoleFromString(localRouteRole)
-		if err != nil {
-			return nil, err
-		}
-		reference.fallback.LocalRole = lr
-	}
-	peerRouteRole = strings.TrimSpace(strings.ToLower(peerRouteRole))
-	if peerRouteRole != "" {
-		pr, err := RouteRoleFromString(peerRouteRole)
-		if err != nil {
-			return nil, err
-		}
-		reference.fallback.PeerRole = pr
 	}
 
 	return reference, nil

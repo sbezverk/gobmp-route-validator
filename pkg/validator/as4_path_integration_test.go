@@ -176,6 +176,8 @@ func TestAS4PathFlowsFromGoBMPMessageThroughBothValidators(t *testing.T) {
 				PeerASN:        65020,
 				Prefix:         tt.prefix,
 				PrefixLen:      24,
+				AFI:            1,
+				SAFI:           1,
 				IsIPv4:         true,
 				OriginAS:       tt.originAS,
 				Timestamp:      time.Now().UTC().Format(time.RFC3339),

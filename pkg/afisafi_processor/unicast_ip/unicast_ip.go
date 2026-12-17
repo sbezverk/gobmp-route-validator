@@ -37,7 +37,7 @@ func (u *UnicastIPProcessor) GetRouteToInspect(msg []byte) (*commontypes.RouteTo
 	if m.SAFI != 1 {
 		return nil, nil
 	}
-	if m.IsAdjRIBOut || m.IsLocRIB || m.IsLocRIBFiltered {
+	if m.IsAdjRIBOut || m.IsAdjRIBOutPost || m.IsLocRIB || m.IsLocRIBFiltered {
 		return nil, nil
 	}
 	route := &commontypes.RouteToInspect{

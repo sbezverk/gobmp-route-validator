@@ -142,8 +142,6 @@ To print the command's help, run `bazel run //cmd:cmd -- -h`.
 | `-aspa-file` | empty | Local Routinator-format ASPA JSON file. Use with `-aspa-use-url=false`. |
 | `-aspa-use-url` | `true` | Fetch from ASPA URLs and cache at `/tmp/aspa.cache.json`; set `false` to read `-aspa-file`. |
 | `-stats` | `:8080` | Statistics server listen address. |
-| `-local-route-role` | empty | Local BGP router role: `customer`, `provider`, `peer`, `routeserver`, or `routeserverclient`. Configure this together with `-peer-route-role`. |
-| `-peer-route-role` | empty | BGP peer role: `customer`, `provider`, `peer`, `routeserver`, or `routeserverclient`. Configure this together with `-local-route-role`. |
 | `-peer-role-cfg` | empty | YAML file mapping router IP, peer IP, and peer ASN to a local and peer route-role pair. |
 | `-synthetic-src` | `false` | Enable synthetic-source handling for ASPA. |
 | `-synthetic-as` | `0` | ASN prepended by the synthetic source. Set a nonzero value when `-synthetic-src=true`. |

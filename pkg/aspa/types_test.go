@@ -522,8 +522,78 @@ func TestValidateRolePairsSelectExpectedDirection(t *testing.T) {
 	}
 }
 
-func TestValidateMessageRolesOverrideConfiguredFallback(t *testing.T) {
-	roleRef, err := NewRouteRoleReference(nil, "customer", "provider")
+func TestValidateTransparentRouteServerClientAllowsPeerASMismatch(t *testing.T) {
+	roleRef, err := NewRouteRoleReference(&RouteRolesConfig{
+		Entries: []RouteRoleEntry{{
+			RouterIP:       "192.0.2.1",
+			PeerIP:         "192.0.2.2",
+			PeerASN:        65000,
+			LocalRouteRole: "routeserverclient",
+			PeerRouteRole:  "routeserver",
+		}},
+	})
+	if err != nil {
+		t.Fatalf("NewRouteRoleReference() error=%v", err)
+	}
+	v := newFileBackedValidatorWithRouteRoleRef(t, false, 0, []ASPA{
+		{Customer: "AS65000", Providers: []string{"AS65010"}, TA: "test"},
+		{Customer: "AS65010", Providers: []string{"AS65020"}, TA: "test"},
+	}, roleRef)
+
+	got, err := v.Validate(&Route{
+		PeerASN:  65000,
+		RouterIP: netip.MustParseAddr("192.0.2.1"),
+		PeerIP:   netip.MustParseAddr("192.0.2.2"),
+		ASPath:   seqPath(65020, 65010, 65000),
+	})
+	if err != nil {
+		t.Fatalf("Validate() error=%v", err)
+	}
+	assertValidationResult(t, got, ValidState, ValidationReasonValid, nil, nil)
+}
+
+func TestValidatePeerASMismatchRequiresTransparentRouteServerClientPair(t *testing.T) {
+	records := []ASPA{
+		{Customer: "AS65000", Providers: []string{"AS65010"}, TA: "test"},
+		{Customer: "AS65010", Providers: []string{"AS65020"}, TA: "test"},
+	}
+	tests := []struct {
+		name      string
+		localRole bgp.BGPRole
+		peerRole  bgp.BGPRole
+	}{
+		{name: "ordinary provider session", localRole: bgp.BGPRoleProvider, peerRole: bgp.BGPRoleCustomer},
+		{name: "route server receiving from its client", localRole: bgp.BGPRoleRS, peerRole: bgp.BGPRoleRSClient},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := newFileBackedValidator(t, false, 0, records)
+			got, err := v.Validate(&Route{
+				PeerASN:        65000,
+				ASPath:         seqPath(65020, 65010, 65000),
+				LocalRouteRole: rolePointer(tt.localRole),
+				PeerRouteRole:  rolePointer(tt.peerRole),
+			})
+			if err == nil {
+				t.Fatal("Validate() error=nil, want peer-AS mismatch error")
+			}
+			if got.State != InvalidState || got.Reason != ValidationReasonPeerASNMismatch {
+				t.Fatalf("Validate() = %s/%q, want invalid/%q", got.State, got.Reason, ValidationReasonPeerASNMismatch)
+			}
+		})
+	}
+}
+
+func TestValidateMessageRolesTakePrecedenceOverYAML(t *testing.T) {
+	roleRef, err := NewRouteRoleReference(&RouteRolesConfig{
+		Entries: []RouteRoleEntry{{
+			RouterIP:       "192.0.2.1",
+			PeerIP:         "192.0.2.2",
+			PeerASN:        65020,
+			LocalRouteRole: "customer",
+			PeerRouteRole:  "provider",
+		}},
+	})
 	if err != nil {
 		t.Fatalf("NewRouteRoleReference() error=%v", err)
 	}
@@ -536,6 +606,8 @@ func TestValidateMessageRolesOverrideConfiguredFallback(t *testing.T) {
 
 	got, err := v.Validate(&Route{
 		PeerASN:        65020,
+		RouterIP:       netip.MustParseAddr("192.0.2.1"),
+		PeerIP:         netip.MustParseAddr("192.0.2.2"),
 		ASPath:         seqPath(65020, 65010, 65000),
 		LocalRouteRole: rolePointer(bgp.BGPRoleProvider),
 		PeerRouteRole:  rolePointer(bgp.BGPRoleCustomer),
@@ -546,8 +618,16 @@ func TestValidateMessageRolesOverrideConfiguredFallback(t *testing.T) {
 	assertValidationResult(t, got, InvalidState, ValidationReasonNotProviderPlus, []ASPair{{CustomerAS: 65010, ProviderAS: 65020}}, nil)
 }
 
-func TestValidateUsesConfiguredFallbackWhenMessageRolesAreMissing(t *testing.T) {
-	roleRef, err := NewRouteRoleReference(nil, "provider", "customer")
+func TestValidateUnknownWhenYAMLRoleLookupMisses(t *testing.T) {
+	roleRef, err := NewRouteRoleReference(&RouteRolesConfig{
+		Entries: []RouteRoleEntry{{
+			RouterIP:       "192.0.2.1",
+			PeerIP:         "192.0.2.2",
+			PeerASN:        65020,
+			LocalRouteRole: "provider",
+			PeerRouteRole:  "customer",
+		}},
+	})
 	if err != nil {
 		t.Fatalf("NewRouteRoleReference() error=%v", err)
 	}
@@ -560,17 +640,17 @@ func TestValidateUsesConfiguredFallbackWhenMessageRolesAreMissing(t *testing.T) 
 
 	got, err := v.Validate(&Route{
 		PeerASN:  65020,
-		RouterIP: netip.MustParseAddr("192.0.2.1"),
-		PeerIP:   netip.MustParseAddr("192.0.2.2"),
+		RouterIP: netip.MustParseAddr("192.0.2.3"),
+		PeerIP:   netip.MustParseAddr("192.0.2.4"),
 		ASPath:   seqPath(65020, 65010, 65000),
 	})
 	if err != nil {
 		t.Fatalf("Validate() error=%v", err)
 	}
-	assertValidationResult(t, got, InvalidState, ValidationReasonNotProviderPlus, []ASPair{{CustomerAS: 65010, ProviderAS: 65020}}, nil)
+	assertValidationResult(t, got, UnknownState, ValidationReasonUnknown, nil, nil)
 }
 
-func TestValidateUsesSessionRolePairBeforeGlobalFallback(t *testing.T) {
+func TestValidateUsesYAMLRolesWhenMessageRolesAreMissing(t *testing.T) {
 	roleRef, err := NewRouteRoleReference(&RouteRolesConfig{
 		Entries: []RouteRoleEntry{{
 			RouterIP:       "192.0.2.1",
@@ -579,7 +659,7 @@ func TestValidateUsesSessionRolePairBeforeGlobalFallback(t *testing.T) {
 			LocalRouteRole: "provider",
 			PeerRouteRole:  "customer",
 		}},
-	}, "customer", "provider")
+	})
 	if err != nil {
 		t.Fatalf("NewRouteRoleReference() error=%v", err)
 	}
