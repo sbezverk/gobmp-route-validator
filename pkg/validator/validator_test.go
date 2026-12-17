@@ -63,17 +63,50 @@ func TestEffectiveOriginAS(t *testing.T) {
 			wantASN: 64501, wantState: rpki.OriginASValid,
 		},
 		{
-			name: "confederation only path is unknown",
+			name: "confederation only path uses local ASN",
 			route: &commontypes.RouteToInspect{
 				ASPathSegments: []bgp.ASPathSegment{
 					{Type: confedSeq, ASNs: []uint32{65001}},
 					{Type: confedSet, ASNs: []uint32{65002}},
 				},
+				LocalASN: 65000,
+			},
+			wantASN: 65000, wantState: rpki.OriginASValid,
+		},
+		{
+			name: "trailing confederation sequence uses local ASN",
+			route: &commontypes.RouteToInspect{
+				ASPathSegments: []bgp.ASPathSegment{
+					{Type: seq, ASNs: []uint32{64500}},
+					{Type: confedSeq, ASNs: []uint32{64501}},
+				},
+				LocalASN: 65000,
+			},
+			wantASN: 65000, wantState: rpki.OriginASValid,
+		},
+		{
+			name: "trailing confederation set uses local ASN",
+			route: &commontypes.RouteToInspect{
+				ASPathSegments: []bgp.ASPathSegment{
+					{Type: seq, ASNs: []uint32{64500}},
+					{Type: confedSet, ASNs: []uint32{64501, 64502}},
+				},
+				LocalASN: 65000,
+			},
+			wantASN: 65000, wantState: rpki.OriginASValid,
+		},
+		{
+			name: "trailing confederation segment without local ASN is unknown",
+			route: &commontypes.RouteToInspect{
+				ASPathSegments: []bgp.ASPathSegment{
+					{Type: seq, ASNs: []uint32{64500}},
+					{Type: confedSet, ASNs: []uint32{64501, 64502}},
+				},
 			},
 			wantASN: 0, wantState: rpki.OriginASUnknown,
 		},
 		{
-			name: "trailing confederation sequence has unknown origin",
+			name: "trailing confederation sequence without local ASN is unknown",
 			route: &commontypes.RouteToInspect{
 				ASPathSegments: []bgp.ASPathSegment{
 					{Type: seq, ASNs: []uint32{64500}},
@@ -110,10 +143,16 @@ func TestEffectiveOriginAS(t *testing.T) {
 			wantASN: 64501, wantState: rpki.OriginASValid,
 		},
 		{
-			name:      "empty path is invalid",
+			name:      "empty path uses local ASN",
+			route:     &commontypes.RouteToInspect{OriginAS: 64501, LocalASN: 65000},
+			wantASN:   65000,
+			wantState: rpki.OriginASValid,
+		},
+		{
+			name:      "empty path without local ASN is unknown",
 			route:     &commontypes.RouteToInspect{OriginAS: 64501},
 			wantASN:   0,
-			wantState: rpki.OriginASInvalid,
+			wantState: rpki.OriginASUnknown,
 		},
 		{
 			name: "unknown segment type is invalid",

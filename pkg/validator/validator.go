@@ -21,13 +21,18 @@ func (v *RPKIRouteValidator) Name() string {
 	return "rpki"
 }
 
-// effectiveOriginAS derives the origin AS of the route from its effective AS path (RFC 6811):
-// the last ASN of a final AS_SEQUENCE, no origin for a final AS_SET, and unknown when the origin
-// cannot be determined, as for a confederation-only path or an unresolved AS_TRANS.
+// effectiveOriginAS derives the route origin from the effective AS path (RFC 6811). For an empty
+// path or a final confederation segment, it uses the local speaker ASN when available.
 func (v *RPKIRouteValidator) effectiveOriginAS(route *commontypes.RouteToInspect) (uint32, rpki.OriginASState) {
 	path, flags, err := commontypes.BuildEffectivePath(route)
-	if err != nil || len(path) == 0 {
+	if err != nil {
 		return 0, rpki.OriginASInvalid
+	}
+	if len(path) == 0 {
+		if route.LocalASN != 0 {
+			return route.LocalASN, rpki.OriginASValid
+		}
+		return 0, rpki.OriginASUnknown
 	}
 	asn, kind := path.Origin()
 	switch kind {
@@ -38,6 +43,11 @@ func (v *RPKIRouteValidator) effectiveOriginAS(route *commontypes.RouteToInspect
 		return asn, rpki.OriginASValid
 	case commontypes.OriginASSet:
 		return 0, rpki.OriginASNone // Interpreted by RPKI as Origin NONE
+	case commontypes.OriginASConfed:
+		if route.LocalASN != 0 {
+			return route.LocalASN, rpki.OriginASValid
+		}
+		return 0, rpki.OriginASUnknown
 	default:
 		return 0, rpki.OriginASUnknown
 	}

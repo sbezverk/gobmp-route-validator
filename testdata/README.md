@@ -37,8 +37,9 @@ large for a practical repository fixture.
 ## `rpki-integration-fixture.json`
 
 Small fabricated Routinator-format VRP table for deterministic origin-validation
-scenarios. It uses documentation-only IPv4 and IPv6 prefixes and distinct ASNs
-to keep route cases independent. Its `metadata` timestamp is fixed; do not
+scenarios. It uses documentation-only IPv4 and IPv6 prefixes; each prefix has
+the ASN needed for its scenario, including local ASN `5070` for final
+confederation paths. Its `metadata` timestamp is fixed; do not
 rewrite it for each run. The testbed mounts this file at
 `/tmp/rpki-integration-fixture.json` and uses it as the default RPKI source.
 File mode enables the explicit expired-file snapshot option so the fixed
@@ -50,8 +51,9 @@ tests can also load the fixture through `SourceType: "file"`.
 
 Each row describes one bgpinjector route to announce. AS_PATH notation is
 leftmost to origin; use the matching segment type in the injector's
-`as_path_segments` array. The expected RPKI result is independent of ASPA route
-roles.
+`as_path_segments` array. For a final confederation segment, the expected
+origin is the monitored router's local ASN. The expected RPKI result is
+independent of ASPA route roles.
 
 | Scenario | Prefix | AS_PATH segments | Expected origin | Expected RPKI result |
 | --- | --- | --- | --- | --- |
@@ -64,8 +66,8 @@ roles.
 | More-specific exceeds maxLength | `198.51.115.0/25` | `AS_SEQUENCE(64550, 65007)` | `65007` | `invalid`, `prefix_length_exceeded` |
 | Covered prefix, wrong origin | `198.51.116.0/24` | `AS_SEQUENCE(64560, 65009)` | `65009` | `invalid`, `origin_as_mismatch` |
 | No covering VRP | `198.51.117.0/24` | `AS_SEQUENCE(64570, 65017)` | `65017` | `not_found`, `no_covering_roa` |
-| Final confederation sequence | `198.51.118.0/24` | `AS_SEQUENCE(64580) AS_CONFED_SEQUENCE(65010)` | unknown | `unknown`, `origin_as_unknown` |
-| Final confederation set | `198.51.119.0/24` | `AS_SEQUENCE(64590) AS_CONFED_SET(65011, 65015)` | unknown | `unknown`, `origin_as_unknown` |
+| Final confederation sequence | `198.51.118.0/24` | `AS_SEQUENCE(64580) AS_CONFED_SEQUENCE(65010)` | local ASN `5070` | `valid`, `matching_roa` |
+| Final confederation set | `198.51.119.0/24` | `AS_SEQUENCE(64590) AS_CONFED_SET(65011, 65015)` | local ASN `5070` | `valid`, `matching_roa` |
 | Confederation sequence before final sequence | `198.51.120.0/24` | `AS_SEQUENCE(64600) AS_CONFED_SEQUENCE(64601) AS_SEQUENCE(65012)` | `65012` | `valid`, `matching_roa` |
 | Confederation set before final sequence | `198.51.121.0/24` | `AS_SEQUENCE(64610) AS_CONFED_SET(64611, 64612) AS_SEQUENCE(65013)` | `65013` | `valid`, `matching_roa` |
 | IPv6 sequence origin | `2001:db8:100::/48` | `AS_SEQUENCE(64620, 65014)` | `65014` | `valid`, `matching_roa` |
@@ -73,9 +75,10 @@ roles.
 The fixture has no covering VRP for `198.51.117.0/24` or `198.51.122.0/24`;
 its `maxLength` values are 25 for `198.51.114.0/24` and 24 for
 `198.51.115.0/24`. The final sequence ASN is the origin even when earlier
-segments contain sets or confederation segments. A final confederation segment
-does not identify a globally verifiable origin, and a final AS_SET has no
-single origin ASN.
+segments contain sets or confederation segments. For a final confederation
+segment, ROV uses the monitored router's local ASN (`5070` in this testbed);
+the fixture authorizes that ASN for `198.51.118.0/24` and
+`198.51.119.0/24`. A final AS_SET has no single origin ASN.
 
 If the testbed prepends synthetic AS `50123`, it does not change the RPKI origin
 for these cases because origin extraction uses the rightmost applicable path

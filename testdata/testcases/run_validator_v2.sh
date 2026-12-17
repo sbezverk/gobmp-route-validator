@@ -54,6 +54,7 @@ while IFS= read -r -d '' file; do
     --api-srv="${API_SRV}" \
     --kafka-srv="${KAFKA_SRV}" \
     --test-file=/tmp/test.json \
+    --cleanup-delay-sec=5 \
     --v="${VALIDATOR_VERBOSITY}"; then
     passed=$((passed + 1))
     echo "Test case ${file} passed"

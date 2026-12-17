@@ -230,7 +230,8 @@ func TestASPathOrigin(t *testing.T) {
 		{"empty", ASPath{}, 0, OriginUnknown},
 		{"sequence", ASPath{{Type: SegmentTypeSequence, ASNs: []uint32{1, 2}}}, 2, OriginASN},
 		{"trailing set", ASPath{{Type: SegmentTypeSequence, ASNs: []uint32{1}}, {Type: SegmentTypeSet, ASNs: []uint32{2, 3}}}, 0, OriginASSet},
-		{"confederation only", ASPath{{Type: SegmentTypeConfedSequence, ASNs: []uint32{65001}}}, 0, OriginUnknown},
+		{"trailing confederation sequence", ASPath{{Type: SegmentTypeConfedSequence, ASNs: []uint32{65001}}}, 0, OriginASConfed},
+		{"trailing confederation set", ASPath{{Type: SegmentTypeConfedSet, ASNs: []uint32{65001, 65002}}}, 0, OriginASConfed},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

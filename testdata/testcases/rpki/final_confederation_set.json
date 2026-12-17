@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "rpki-final-confederation-set",
-  "description": "Inject 198.51.119.0/24 and assert RPKI unknown / origin_as_unknown.",
+  "description": "Inject 198.51.119.0/24 and assert RPKI uses the local ASN 5070 and matches its ROA.",
   "tags": [
     "rpki",
     "ipv4"
@@ -43,10 +43,10 @@
       "Outcome": [
         {
           "Validator": "rpki",
-          "State": "unknown",
-          "Reason": "origin_as_unknown",
+          "State": "valid",
+          "Reason": "matching_roa",
           "Error": null,
-          "Details": ""
+          "Details": "198.51.119.0/24"
         }
       ]
     }
@@ -83,8 +83,8 @@
       "Outcome": [
         {
           "Validator": "rpki",
-          "State": "unknown",
-          "Reason": "origin_as_unknown"
+          "State": "valid",
+          "Reason": "matching_roa"
         }
       ]
     }

@@ -71,12 +71,14 @@ func (f PathFlags) Has(flag PathFlags) bool {
 type OriginKind uint8
 
 const (
-	// OriginUnknown means the path has no origin AS: it is empty or holds only confederation segments.
+	// OriginUnknown means the path does not identify an origin kind, as with an empty path.
 	OriginUnknown OriginKind = iota
 	// OriginASN means the path ends with an AS_SEQUENCE and the returned ASN is the origin.
 	OriginASN
 	// OriginASSet means the path ends with an AS_SET, which has no single origin (RFC 6811).
 	OriginASSet
+	// OriginASConfed means the path ends with a confederation segment; ROV uses the local ASN.
+	OriginASConfed
 )
 
 // BuildEffectivePath builds a single normalized AS path from the AS path attributes of the route.
@@ -238,7 +240,8 @@ func (p ASPath) Length() int {
 	return n
 }
 
-// Origin returns the origin AS as defined by RFC 6811: the rightmost ASN of a final AS_SEQUENCE.
+// Origin identifies the origin form at the end of the path. For a final confederation segment,
+// the ASN is zero because ROV must use the local speaker ASN instead.
 func (p ASPath) Origin() (uint32, OriginKind) {
 	if len(p) == 0 {
 		return 0, OriginUnknown
@@ -252,6 +255,8 @@ func (p ASPath) Origin() (uint32, OriginKind) {
 		return last.ASNs[len(last.ASNs)-1], OriginASN
 	case SegmentTypeSet:
 		return 0, OriginASSet
+	case SegmentTypeConfedSequence, SegmentTypeConfedSet:
+		return 0, OriginASConfed
 	default:
 		return 0, OriginUnknown
 	}

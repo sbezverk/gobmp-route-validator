@@ -47,13 +47,13 @@
       "ta": "integration-test"
     },
     {
-      "asn": "AS65010",
+      "asn": "AS5070",
       "prefix": "198.51.118.0/24",
       "maxLength": 24,
       "ta": "integration-test"
     },
     {
-      "asn": "AS65011",
+      "asn": "AS5070",
       "prefix": "198.51.119.0/24",
       "maxLength": 24,
       "ta": "integration-test"

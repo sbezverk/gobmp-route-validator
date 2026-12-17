@@ -32,6 +32,7 @@ func TestAS4PathFlowsFromGoBMPMessageThroughBothValidators(t *testing.T) {
 		segments       []bgp.ASPathSegment // overrides the single AS_SEQUENCE built from asPath
 		as4Path        []uint32
 		originAS       uint32
+		localASN       uint32
 		roaASN         uint32
 		aspas          []aspa.ASPA
 		wantRPKIState  string
@@ -131,19 +132,38 @@ func TestAS4PathFlowsFromGoBMPMessageThroughBothValidators(t *testing.T) {
 			wantASPAReason: aspa.ValidationReasonUnsupportedASPathSegment,
 		},
 		{
-			name:   "trailing confederation segment leaves the origin unknown and is rejected by ASPA",
+			name:   "trailing confederation sequence uses local ASN for ROV",
 			prefix: "198.51.106.0",
 			segments: []bgp.ASPathSegment{
 				{Type: uint8(commontypes.SegmentTypeSequence), ASNs: []uint32{65020, 65005}},
 				{Type: uint8(commontypes.SegmentTypeConfedSequence), ASNs: []uint32{64512}},
 			},
 			originAS: 64512,
+			localASN: 65005,
 			roaASN:   65005,
 			aspas: []aspa.ASPA{
 				{Customer: "AS65005", Providers: []string{"AS65020"}, TA: "test"},
 			},
-			wantRPKIState:  rpki.UnknownState.String(),
-			wantRPKIReason: rpki.ValidationReasonOriginASUnknown,
+			wantRPKIState:  rpki.ValidState.String(),
+			wantRPKIReason: rpki.ValidationReasonMatchingROA,
+			wantASPAState:  aspa.InvalidState.String(),
+			wantASPAReason: aspa.ValidationReasonUnsupportedASPathSegment,
+		},
+		{
+			name:   "trailing confederation set uses local ASN for ROV",
+			prefix: "198.51.107.0",
+			segments: []bgp.ASPathSegment{
+				{Type: uint8(commontypes.SegmentTypeSequence), ASNs: []uint32{65020, 65005}},
+				{Type: uint8(commontypes.SegmentTypeConfedSet), ASNs: []uint32{64512, 64513}},
+			},
+			originAS: 64512,
+			localASN: 65005,
+			roaASN:   65005,
+			aspas: []aspa.ASPA{
+				{Customer: "AS65005", Providers: []string{"AS65020"}, TA: "test"},
+			},
+			wantRPKIState:  rpki.ValidState.String(),
+			wantRPKIReason: rpki.ValidationReasonMatchingROA,
 			wantASPAState:  aspa.InvalidState.String(),
 			wantASPAReason: aspa.ValidationReasonUnsupportedASPathSegment,
 		},
@@ -174,6 +194,7 @@ func TestAS4PathFlowsFromGoBMPMessageThroughBothValidators(t *testing.T) {
 				RouterIP:       "192.0.2.1",
 				PeerIP:         "192.0.2.2",
 				PeerASN:        65020,
+				LocalASN:       tt.localASN,
 				Prefix:         tt.prefix,
 				PrefixLen:      24,
 				AFI:            1,

@@ -46,6 +46,7 @@ type RouteToInspect struct {
 	BMPSourceIP    netip.Addr
 	PeerType       uint8
 	PathID         uint32
+	LocalASN       uint32
 	LocalRouteRole *bgp.BGPRole
 	PeerRouteRole  *bgp.BGPRole
 	Timestamp      time.Time

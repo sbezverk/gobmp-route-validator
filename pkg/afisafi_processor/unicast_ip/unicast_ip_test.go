@@ -27,7 +27,7 @@ func TestGetRouteToInspect(t *testing.T) {
 				"action":"add", "prefix":%q, "prefix_len":%d, "is_ipv4":%t,
 				"afi":%d, "safi":1,
 				"peer_ip":"192.0.2.1", "router_ip":"192.0.2.2",
-				"origin_as":64497, "base_attrs":{"as_path":[64496,64497]},
+				"origin_as":64497, "local_asn":64500, "base_attrs":{"as_path":[64496,64497]},
 				"timestamp":"2026-12-08T13:00:00.123456789Z"
 			}`, tt.prefix, tt.length, tt.isIPv4, tt.afi)
 			route, err := processor.GetRouteToInspect(raw)
@@ -35,7 +35,7 @@ func TestGetRouteToInspect(t *testing.T) {
 				t.Fatal(err)
 			}
 			if route == nil || route.Prefix != tt.prefix || route.PrefixLen != tt.length || route.IsIPv4 != tt.isIPv4 || route.AFI != uint16(tt.afi) || route.SAFI != 1 ||
-				route.Action != "add" || route.OriginAS != 64497 || !slices.Equal(route.ASPath, []uint32{64496, 64497}) ||
+				route.Action != "add" || route.OriginAS != 64497 || route.LocalASN != 64500 || !slices.Equal(route.ASPath, []uint32{64496, 64497}) ||
 				route.PeerIP != netip.MustParseAddr("192.0.2.1") || route.BMPSourceIP != netip.MustParseAddr("192.0.2.2") ||
 				!route.Timestamp.Equal(time.Date(2026, 12, 8, 13, 0, 0, 123456789, time.UTC)) {
 				t.Errorf("unexpected decoded route %+v", route)
