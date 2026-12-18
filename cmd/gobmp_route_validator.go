@@ -48,7 +48,7 @@ func init() {
 	flag.StringVar(&kafkaAddr, "kafka", "127.0.0.1:9092", "Kafka server address (default: 127.0.0.1:9092)")
 	flag.BoolVar(&rpkiEnabled, "rpki", true, "Enable RPKI validation (default: true)")
 	flag.BoolVar(&aspaEnabled, "aspa", true, "Enable ASPA validation (default: true)")
-	flag.StringVar(&aspaURL, "aspa-url", "https://rpki-validator.ripe.net/json", "Comma separated Routinator JSON URLs with ASPA data")
+	flag.StringVar(&aspaURL, "aspa-url", "https://rpki-validator.ripe.net/json?exclude=routeOrigins&exclude=routerKeys", "Comma separated Routinator JSON URLs with ASPA data")
 	flag.StringVar(&rpkiURL, "rpki-url", "https://rpki-validator.ripe.net/json", "Comma separated Routinator JSON URLs with RPKI data")
 	flag.StringVar(&aspaFile, "aspa-file", "", "Path to a local ASPA JSON file (default: empty)")
 	flag.StringVar(&rpkiFile, "rpki-file", "", "Path to a local RPKI JSON file (default: empty)")

@@ -6,7 +6,7 @@
 # (pure = "on") - rules_go compiles it the same way. go.sum ensures the exact
 # same dependency graph as the Bazel build.
 # -------------------------------------------------------------------------------
-FROM golang:1.25 AS builder
+FROM golang:1.26 AS builder
 
 WORKDIR /src
 

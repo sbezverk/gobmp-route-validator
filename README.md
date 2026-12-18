@@ -161,7 +161,7 @@ To print the command's help, run `bazel run //cmd:cmd -- -h`.
 | `-rpki-file` | empty | Local RPKI snapshot (`.json`). Required in file mode. |
 | `-rpki-cache-file` | `/tmp/vrps.cache.json` | RPKI download and fallback cache in URL mode. The path must end in `.json`. |
 | `-aspa` | `true` | Enable ASPA path validation. |
-| `-aspa-url` | `https://rpki-validator.ripe.net/json` | Comma-separated HTTPS URLs for Routinator JSON containing `aspas`. |
+| `-aspa-url` | `https://rpki-validator.ripe.net/json?exclude=routeOrigins&exclude=routerKeys` | Comma-separated HTTPS URLs for Routinator JSON containing `aspas`. Quote values that contain shell metacharacters. |
 | `-aspa-file` | empty | Local Routinator-format ASPA JSON file. Use with `-aspa-use-url=false`. |
 | `-aspa-use-url` | `true` | Fetch from ASPA URLs and cache at `/tmp/aspa.cache.json`; set `false` to read `-aspa-file`. |
 | `-allow-expired-file-snapshot` | omitted | Testing only. Allow expired RPKI and ASPA snapshots in file mode. Omit to enforce expiry. |

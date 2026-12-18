@@ -182,7 +182,7 @@ For a manual run against live RPKI and ASPA data, use:
 
 ```sh
 VALIDATOR_USE_URL=true \
-ASPA_URL='https://rpki-validator.ripe.net/json' \
+ASPA_URL='https://rpki-validator.ripe.net/json?exclude=routeOrigins&exclude=routerKeys' \
 RPKI_URL='https://rpki-validator.ripe.net/json' \
 docker compose -f "${TESTBED_DIR}/docker-compose.yml" up -d gobmp-route-validator
 ```
