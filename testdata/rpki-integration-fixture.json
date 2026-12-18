@@ -1,0 +1,80 @@
+{
+  "metadata": {
+    "generated": 1797206400,
+    "generatedTime": "2026-12-14T00:00:00Z"
+  },
+  "roas": [
+    {
+      "asn": "AS65001",
+      "prefix": "198.51.110.0/24",
+      "maxLength": 24,
+      "ta": "integration-test"
+    },
+    {
+      "asn": "AS65002",
+      "prefix": "198.51.111.0/24",
+      "maxLength": 24,
+      "ta": "integration-test"
+    },
+    {
+      "asn": "AS65003",
+      "prefix": "198.51.112.0/24",
+      "maxLength": 24,
+      "ta": "integration-test"
+    },
+    {
+      "asn": "AS65005",
+      "prefix": "198.51.113.0/24",
+      "maxLength": 24,
+      "ta": "integration-test"
+    },
+    {
+      "asn": "AS65006",
+      "prefix": "198.51.114.0/24",
+      "maxLength": 25,
+      "ta": "integration-test"
+    },
+    {
+      "asn": "AS65007",
+      "prefix": "198.51.115.0/24",
+      "maxLength": 24,
+      "ta": "integration-test"
+    },
+    {
+      "asn": "AS65008",
+      "prefix": "198.51.116.0/24",
+      "maxLength": 24,
+      "ta": "integration-test"
+    },
+    {
+      "asn": "AS5070",
+      "prefix": "198.51.118.0/24",
+      "maxLength": 24,
+      "ta": "integration-test"
+    },
+    {
+      "asn": "AS5070",
+      "prefix": "198.51.119.0/24",
+      "maxLength": 24,
+      "ta": "integration-test"
+    },
+    {
+      "asn": "AS65012",
+      "prefix": "198.51.120.0/24",
+      "maxLength": 24,
+      "ta": "integration-test"
+    },
+    {
+      "asn": "AS65013",
+      "prefix": "198.51.121.0/24",
+      "maxLength": 24,
+      "ta": "integration-test"
+    },
+    {
+      "asn": "AS65014",
+      "prefix": "2001:db8:100::/48",
+      "maxLength": 52,
+      "ta": "integration-test"
+    }
+  ]
+}

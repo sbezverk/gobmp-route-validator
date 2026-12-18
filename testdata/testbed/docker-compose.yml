@@ -77,6 +77,7 @@ services:
       - --speaker-address=10.2.1.3:179
       - --router-id=4.4.4.4
       - --local-as=50123
+      - --local-route-role=${BGPINJECTOR_ROUTE_ROLE:-provider}
       - --api-address=0.0.0.0:${BGPINJECTOR_API_PORT:-18080}
       - --ingress-type=${BGPINJECTOR_INGRESS_TYPE:-none}
       - --rate=${BGPINJECTOR_RATE:-500}
@@ -92,7 +93,7 @@ services:
     expose:
       - ${BGPINJECTOR_API_PORT:-18080}
     hostname: bgpinjector
-    image: ${BGPINJECTOR_IMAGE:-ghcr.io/sbezverk/bgpinjector:0.4.0}
+    image: ${BGPINJECTOR_IMAGE:-ghcr.io/sbezverk/bgpinjector:0.4.1}
     # mem_limit: ${BGPINJECTOR_MEM_LIMIT:-512m}
     # memswap_limit: ${BGPINJECTOR_MEMSWAP_LIMIT:-512m}
     networks:
@@ -135,7 +136,14 @@ services:
     command:
       - -kafka=kafka-1:9091,kafka-2:9092,kafka-3:9093,kafka-4:9094
       - -stats=:8099
+      - "-aspa=${VALIDATOR_ASPA_ENABLED:-true}"
+      - "-aspa-use-url=${VALIDATOR_USE_URL:-false}"
       - "-aspa-url=${ASPA_URL:-https://rpki-validator.ripe.net/json?exclude=routeOrigins&exclude=routerKeys}"
+      - "-aspa-file=${ASPA_FILE:-/tmp/aspa-integration-fixture.json}"
+      - "-rpki-use-url=${VALIDATOR_USE_URL:-false}"
+      - "-rpki-url=${RPKI_URL:-https://rpki-validator.ripe.net/json}"
+      - "-rpki-file=${RPKI_FILE:-/tmp/rpki-integration-fixture.json}"
+      - -allow-expired-file-snapshot
       - -synthetic-src=true
       - -synthetic-as=50123
       - -v=5
@@ -165,6 +173,19 @@ services:
     ports:
       - ${VALIDATOR_STATS_PORT:-18081}:8099
     pull_policy: always
+    volumes:
+      - bind:
+          create_host_path: false
+        read_only: true
+        source: ../aspa-integration-fixture.json
+        target: /tmp/aspa-integration-fixture.json
+        type: bind
+      - bind:
+          create_host_path: false
+        read_only: true
+        source: ../rpki-integration-fixture.json
+        target: /tmp/rpki-integration-fixture.json
+        type: bind
 
   kafka-1:
     <<: *kafka-broker
@@ -173,8 +194,10 @@ services:
     environment:
       <<: *kafka-environment
       KAFKA_BROKER_ID: "1"
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-1:9091
-      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9091
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-1:9091,EXTERNAL://${KAFKA_EXTERNAL_HOST:-localhost}:19091
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:9091,EXTERNAL://0.0.0.0:19091
     expose:
       - 9091
     healthcheck:
@@ -184,7 +207,7 @@ services:
       gobmp-xrd-1:
         ipv4_address: 10.1.1.6
     ports:
-      - "9091:9091"
+      - "${KAFKA_EXTERNAL_BIND_ADDRESS:-127.0.0.1}:19091:19091"
   kafka-2:
     <<: *kafka-broker
     container_name: kafka-2
@@ -192,8 +215,10 @@ services:
     environment:
       <<: *kafka-environment
       KAFKA_BROKER_ID: "2"
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-2:9092
-      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-2:9092,EXTERNAL://${KAFKA_EXTERNAL_HOST:-localhost}:19092
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:9092,EXTERNAL://0.0.0.0:19092
     expose:
       - 9092
     healthcheck:
@@ -203,7 +228,7 @@ services:
       gobmp-xrd-1:
         ipv4_address: 10.1.1.7
     ports:
-      - "9092:9092"
+      - "${KAFKA_EXTERNAL_BIND_ADDRESS:-127.0.0.1}:19092:19092"
   kafka-3:
     <<: *kafka-broker
     container_name: kafka-3
@@ -211,8 +236,10 @@ services:
     environment:
       <<: *kafka-environment
       KAFKA_BROKER_ID: "3"
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-3:9093
-      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-3:9093,EXTERNAL://${KAFKA_EXTERNAL_HOST:-localhost}:19093
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:9093,EXTERNAL://0.0.0.0:19093
     expose:
       - 9093
     healthcheck:
@@ -222,7 +249,7 @@ services:
       gobmp-xrd-1:
         ipv4_address: 10.1.1.8
     ports:
-      - "9093:9093"
+      - "${KAFKA_EXTERNAL_BIND_ADDRESS:-127.0.0.1}:19093:19093"
   kafka-4:
     <<: *kafka-broker
     container_name: kafka-4
@@ -230,8 +257,10 @@ services:
     environment:
       <<: *kafka-environment
       KAFKA_BROKER_ID: "4"
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-4:9094
-      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9094
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-4:9094,EXTERNAL://${KAFKA_EXTERNAL_HOST:-localhost}:19094
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:9094,EXTERNAL://0.0.0.0:19094
     expose:
       - 9094
     healthcheck:
@@ -241,7 +270,7 @@ services:
       gobmp-xrd-1:
         ipv4_address: 10.1.1.9
     ports:
-      - "9094:9094"
+      - "${KAFKA_EXTERNAL_BIND_ADDRESS:-127.0.0.1}:19094:19094"
 
   kafka-init:
     # cpus: ${INIT_CPUS:-0.50}
@@ -362,7 +391,7 @@ services:
     stdin_open: true
     tty: true
     volumes:
-      - source: ./xrd-1_xrconf.cfg
+      - source: ${ROUTER_CONFIG_FILE:-./xrd-1_role_customer.cfg}
         target: /etc/xrd/startup.cfg
         type: bind
       - source: xr-1
@@ -375,12 +404,7 @@ services:
       - -ec
       - |
         if [ ! -e /proc/sys/net/bridge/bridge-nf-call-iptables ]; then
-          if command -v modprobe >/dev/null 2>&1; then
-            modprobe br_netfilter || true
-          fi
-        fi
-        if [ ! -e /proc/sys/net/bridge/bridge-nf-call-iptables ]; then
-          echo "ERROR: /proc/sys/net/bridge/bridge-nf-call-iptables is missing; load br_netfilter on the Docker host" >&2
+          echo "ERROR: br_netfilter is not loaded in the host kernel; run testdata/testbed/prepare-xrd-host.sh on the Docker host before starting Compose" >&2
           exit 1
         fi
         sysctl -w net.bridge.bridge-nf-call-iptables=0
@@ -397,17 +421,9 @@ services:
     container_name: xrd-host-prep
     image: alpine:3.20
     network_mode: host
-    pid: host
     privileged: true
     pull_policy: missing
     restart: "no"
-    volumes:
-      - bind:
-          create_host_path: true
-        read_only: true
-        source: /lib/modules
-        target: /lib/modules
-        type: bind
   zookeeper:
     container_name: zookeeper
     # cpus: ${ZOOKEEPER_CPUS:-0.50}

@@ -1,0 +1,115 @@
+{
+  "schema_version": 1,
+  "name": "aspa-downstream-valley-valid",
+  "description": "Valid downstream valley; roles are customer/provider.",
+  "tags": [
+    "aspa",
+    "downstream",
+    "ipv4"
+  ],
+  "inject": {
+    "path": "/v1/routes",
+    "body": {
+      "address_family": "ipv4/unicast",
+      "action": "announce",
+      "nlri": {
+        "prefix": "198.51.102.0/24"
+      },
+      "as_path_segments": [
+        {
+          "type": "as_sequence",
+          "asns": [
+            65230,
+            65220,
+            65210,
+            65200
+          ]
+        }
+      ],
+      "origin": "igp"
+    }
+  },
+  "observe": {
+    "source": "kafka",
+    "topic": "gobmp.validated.unicast_prefix_v4",
+    "timeout": "120",
+    "match": {
+      "Outcome": [
+        {
+          "Validator": "rpki",
+          "State": "not_found",
+          "Reason": "no_covering_roa",
+          "Error": null,
+          "Details": "198.51.102.0/24"
+        },
+        {
+          "Validator": "aspa",
+          "State": "valid",
+          "Reason": "valid",
+          "Error": null,
+          "Details": {
+            "State": 1,
+            "InvalidPairs": [
+              {
+                "CustomerAS": 65220,
+                "ProviderAS": 65210
+              }
+            ],
+            "UnknownPairs": [],
+            "UpstreamState": 2,
+            "DownstreamState": 1,
+            "SnapshotState": 1,
+            "Reason": "valid"
+          }
+        }
+      ]
+    }
+  },
+  "expect": {
+    "contains": {
+      "Route": {
+        "Action": "add",
+        "Prefix": "198.51.102.0",
+        "PrefixLen": 24,
+        "IsIPv4": true,
+        "OriginAS": 65200,
+        "LocalRouteRole": 3,
+        "PeerRouteRole": 0,
+        "ASPathSegments": [
+          {
+            "type": 2,
+            "asns": [
+              50123
+            ]
+          },
+          {
+            "type": 2,
+            "asns": [
+              65230,
+              65220,
+              65210,
+              65200
+            ]
+          }
+        ]
+      },
+      "Outcome": [
+        {
+          "Validator": "aspa",
+          "State": "valid",
+          "Reason": "valid"
+        }
+      ]
+    }
+  },
+  "cleanup": {
+    "path": "/v1/routes",
+    "body": {
+      "address_family": "ipv4/unicast",
+      "action": "withdraw",
+      "nlri": {
+        "prefix": "198.51.102.0/24"
+      }
+    }
+  }
+}

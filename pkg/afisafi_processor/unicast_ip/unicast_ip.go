@@ -31,17 +31,32 @@ func (u *UnicastIPProcessor) GetRouteToInspect(msg []byte) (*commontypes.RouteTo
 	if m.BaseAttributes == nil {
 		return nil, commontypes.ErrMessageBaseAttrsEmpty
 	}
+	if m.AFI != 1 && m.AFI != 2 {
+		return nil, nil
+	}
+	if m.SAFI != 1 {
+		return nil, nil
+	}
+	if m.IsAdjRIBOut || m.IsAdjRIBOutPost || m.IsLocRIB || m.IsLocRIBFiltered {
+		return nil, nil
+	}
 	route := &commontypes.RouteToInspect{
 		Action:         m.Action,
+		AFI:            m.AFI,
+		SAFI:           m.SAFI,
 		Prefix:         m.Prefix,
 		PrefixLen:      int(m.PrefixLen),
 		IsIPv4:         m.IsIPv4,
 		OriginAS:       m.OriginAS,
 		ASPath:         m.BaseAttributes.ASPath,
 		ASPathSegments: m.BaseAttributes.ASPathSegments,
+		AS4Path:        m.BaseAttributes.AS4Path,
 		PeerASN:        m.PeerASN,
+		LocalASN:       m.LocalASN,
 		PeerType:       m.PeerType,
 		PathID:         m.PathID,
+		LocalRouteRole: m.LocalRouteRole,
+		PeerRouteRole:  m.PeerRouteRole,
 		Timestamp: func(str string) time.Time {
 			t, err := time.Parse(time.RFC3339, str)
 			if err != nil {
@@ -59,6 +74,11 @@ func (u *UnicastIPProcessor) GetRouteToInspect(msg []byte) (*commontypes.RouteTo
 	route.BMPSourceIP, err = netip.ParseAddr(m.RouterIP)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", commontypes.ErrMessageInvalidBMPSourceIP, err)
+	}
+
+	route.RouterIP, err = netip.ParseAddr(m.RouterIP)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", commontypes.ErrMessageInvalidRouterIP, err)
 	}
 
 	return route, nil

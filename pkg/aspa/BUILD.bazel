@@ -5,16 +5,16 @@ go_library(
     srcs = [
         "types.go",
         "errors.go",
-    ],
+        "route_roles_types.go"],
     importpath = "github.com/sbezverk/gobmp-route-validator/pkg/aspa",
     visibility = ["//visibility:public"],
     deps = [
         "@com_github_golang_glog//:glog",
         "@com_github_sbezverk_tools//stats_server",
         "@com_github_sbezverk_gobmp//pkg/bgp",
+        "@in_yaml_go_yaml_v3//:yaml",
         "//pkg/snapshot",
-        "//pkg/common_types"
-    ],
+        "//pkg/common_types"],
 )
 
 go_test(
@@ -24,6 +24,5 @@ go_test(
     embed = [":aspa"],
     deps = [
         "@com_github_sbezverk_gobmp//pkg/bgp",
-        "//pkg/snapshot",
-    ],
+        "//pkg/snapshot"],
 )

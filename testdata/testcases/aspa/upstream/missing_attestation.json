@@ -1,0 +1,113 @@
+{
+  "schema_version": 1,
+  "name": "aspa-missing-attestation",
+  "description": "ASPA path with missing attestation; roles are provider/customer.",
+  "tags": [
+    "aspa",
+    "upstream",
+    "ipv4"
+  ],
+  "inject": {
+    "path": "/v1/routes",
+    "body": {
+      "address_family": "ipv4/unicast",
+      "action": "announce",
+      "nlri": {
+        "prefix": "198.51.104.0/24"
+      },
+      "as_path_segments": [
+        {
+          "type": "as_sequence",
+          "asns": [
+            65420,
+            65410,
+            65400
+          ]
+        }
+      ],
+      "origin": "igp"
+    }
+  },
+  "observe": {
+    "source": "kafka",
+    "topic": "gobmp.validated.unicast_prefix_v4",
+    "timeout": "120",
+    "match": {
+      "Outcome": [
+        {
+          "Validator": "rpki",
+          "State": "not_found",
+          "Reason": "no_covering_roa",
+          "Error": null,
+          "Details": "198.51.104.0/24"
+        },
+        {
+          "Validator": "aspa",
+          "State": "unknown",
+          "Reason": "no_attestation",
+          "Error": null,
+          "Details": {
+            "State": 0,
+            "InvalidPairs": [],
+            "UnknownPairs": [
+              {
+                "CustomerAS": 65410,
+                "ProviderAS": 65420
+              }
+            ],
+            "UpstreamState": 0,
+            "DownstreamState": 1,
+            "SnapshotState": 1,
+            "Reason": "no_attestation"
+          }
+        }
+      ]
+    }
+  },
+  "expect": {
+    "contains": {
+      "Route": {
+        "Action": "add",
+        "Prefix": "198.51.104.0",
+        "PrefixLen": 24,
+        "IsIPv4": true,
+        "OriginAS": 65400,
+        "LocalRouteRole": 0,
+        "PeerRouteRole": 3,
+        "ASPathSegments": [
+          {
+            "type": 2,
+            "asns": [
+              50123
+            ]
+          },
+          {
+            "type": 2,
+            "asns": [
+              65420,
+              65410,
+              65400
+            ]
+          }
+        ]
+      },
+      "Outcome": [
+        {
+          "Validator": "aspa",
+          "State": "unknown",
+          "Reason": "no_attestation"
+        }
+      ]
+    }
+  },
+  "cleanup": {
+    "path": "/v1/routes",
+    "body": {
+      "address_family": "ipv4/unicast",
+      "action": "withdraw",
+      "nlri": {
+        "prefix": "198.51.104.0/24"
+      }
+    }
+  }
+}

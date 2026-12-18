@@ -35,10 +35,20 @@ func (s ValidationState) String() string {
 	}
 }
 
+type OriginASState uint8
+
+const (
+	OriginASValid OriginASState = iota
+	OriginASNone
+	OriginASInvalid
+	OriginASUnknown
+)
+
 type Route struct {
-	Prefix    string
-	PrefixLen int
-	OriginAS  uint32
+	Prefix        string
+	PrefixLen     int
+	OriginAS      uint32
+	OriginASState OriginASState
 }
 
 type VRP struct {
@@ -64,6 +74,8 @@ const (
 	ValidationReasonNoCoveringROA           commontypes.ValidationReason = "no_covering_roa"
 	ValidationReasonInvalidRoute            commontypes.ValidationReason = "invalid_route"
 	ValidationReasonInvalidOriginAS         commontypes.ValidationReason = "invalid_origin_as"
+	ValidationReasonOriginASUnknown         commontypes.ValidationReason = "origin_as_unknown"
+	ValidationReasonOriginASNone            commontypes.ValidationReason = "origin_as_none"
 	ValidationReasonSnapshotUnavailable     commontypes.ValidationReason = "snapshot_unavailable"
 	ValidationReasonSnapshotExpired         commontypes.ValidationReason = "snapshot_expired"
 	ValidationReasonValidatorNotInitialized commontypes.ValidationReason = "validator_not_initialized"
@@ -308,7 +320,14 @@ func (v *Validator) Validate(route *Route) (result ValidationResult, err error) 
 			SnapshotState: state,
 		}, fmt.Errorf("%w: route object is nil", RPKIErrInvalidRouteObject)
 	}
-	if route.OriginAS == 0 {
+	if route.OriginASState == OriginASUnknown {
+		return ValidationResult{
+			State:         UnknownState,
+			Reason:        ValidationReasonOriginASUnknown,
+			SnapshotState: state,
+		}, nil
+	}
+	if route.OriginASState == OriginASValid && route.OriginAS == 0 {
 		return ValidationResult{
 			State:         InvalidState,
 			Reason:        ValidationReasonInvalidOriginAS,
@@ -328,18 +347,29 @@ func (v *Validator) Validate(route *Route) (result ValidationResult, err error) 
 	originMatched := false
 	for _, supernet := range snap.Store.bartTable.Supernets(prefix) {
 		found = true
-		if maxLength, ok := supernet.byASN[route.OriginAS]; ok {
-			originMatched = true
-			if maxLength >= route.PrefixLen {
-				return ValidationResult{
-					State:         ValidState,
-					Reason:        ValidationReasonMatchingROA,
-					RoutePrefix:   prefix,
-					RouteOriginAS: route.OriginAS,
-					SnapshotState: state,
-				}, nil
+		if route.OriginASState == OriginASValid {
+			if maxLength, ok := supernet.byASN[route.OriginAS]; ok {
+				originMatched = true
+				if maxLength >= route.PrefixLen {
+					return ValidationResult{
+						State:         ValidState,
+						Reason:        ValidationReasonMatchingROA,
+						RoutePrefix:   prefix,
+						RouteOriginAS: route.OriginAS,
+						SnapshotState: state,
+					}, nil
+				}
 			}
 		}
+	}
+	if found && route.OriginASState == OriginASNone {
+		return ValidationResult{
+			State:         InvalidState,
+			Reason:        ValidationReasonOriginASNone,
+			RoutePrefix:   prefix,
+			RouteOriginAS: route.OriginAS,
+			SnapshotState: state,
+		}, nil
 	}
 	if found {
 		reason := ValidationReasonOriginASMismatch

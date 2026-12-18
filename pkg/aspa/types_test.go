@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +16,14 @@ import (
 	"github.com/sbezverk/gobmp-route-validator/pkg/snapshot"
 	"github.com/sbezverk/gobmp/pkg/bgp"
 )
+
+// seqPath builds an effective AS path made of a single AS_SEQUENCE.
+func seqPath(asns ...uint32) commontypes.ASPath {
+	if len(asns) == 0 {
+		return commontypes.ASPath{}
+	}
+	return commontypes.ASPath{{Type: commontypes.SegmentTypeSequence, ASNs: asns}}
+}
 
 func TestDecodeValidASPAsBuildsUnionStore(t *testing.T) {
 	f, err := os.Open(fixturePath(t, "valid_aspas.json"))
@@ -198,7 +209,7 @@ func TestGetASPAStatsUsesInstalledSnapshotCounts(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			v := newFileBackedValidatorWithStaleAfter(t, UnknownPeer, false, 0, records, tt.staleAfter)
+			v := newFileBackedValidatorWithStaleAfter(t, false, 0, records, tt.staleAfter)
 			waitForSnapshotState(t, v, tt.wantState)
 
 			stats := v.GetASPAStats()
@@ -348,29 +359,52 @@ func TestAuthorizedStates(t *testing.T) {
 	}
 }
 
-func TestValidateRejectsUnsupportedASPathSegments(t *testing.T) {
-	got, err := (&Validator{}).Validate(&Route{
-		PeerASN: 65020,
-		ASPath:  []uint32{65020, 65010, 65000},
-		ASPathSegments: []bgp.ASPathSegment{
-			{Type: 1, ASNs: []uint32{65010, 65000}},
-		},
+// ASPA applies to eBGP sessions facing external ASes: AS_SET is Invalid (ASPA verification draft)
+// and any AS_CONFED_* segment is a malformed AS_PATH (RFC 5065 section 5).
+func TestValidateRejectsASSetAndConfederationSegments(t *testing.T) {
+	v := newFileBackedValidator(t, false, 0, []ASPA{
+		{Customer: "AS65000", Providers: []string{"AS65010"}, TA: "test"},
 	})
-	if err == nil {
-		t.Fatal("Validate() succeeded, want AS_SET error")
+	sequence := func(asns ...uint32) commontypes.Seg {
+		return commontypes.Seg{Type: commontypes.SegmentTypeSequence, ASNs: asns}
 	}
-	if got.State != InvalidState {
-		t.Fatalf("Validate() state=%s, want invalid", got.State)
+	tests := []struct {
+		name        string
+		path        commontypes.ASPath
+		wantSegment string
+	}{
+		{"AS_SET", commontypes.ASPath{sequence(65020), {Type: commontypes.SegmentTypeSet, ASNs: []uint32{65010, 65000}}}, "AS_SET(65010, 65000) as segment 2 of 2"},
+		{"leading AS_CONFED_SET", commontypes.ASPath{{Type: commontypes.SegmentTypeConfedSet, ASNs: []uint32{64513}}, sequence(65020, 65010, 65000)}, "AS_CONFED_SET(64513) as segment 1 of 2"},
+		{"leading AS_CONFED_SEQUENCE", commontypes.ASPath{{Type: commontypes.SegmentTypeConfedSequence, ASNs: []uint32{64512}}, sequence(65020, 65010, 65000)}, "AS_CONFED_SEQUENCE(64512) as segment 1 of 2"},
+		{"interleaved AS_CONFED_SEQUENCE", commontypes.ASPath{sequence(65020), {Type: commontypes.SegmentTypeConfedSequence, ASNs: []uint32{64512}}, sequence(65010, 65000)}, "AS_CONFED_SEQUENCE(64512) as segment 2 of 3"},
+		{"trailing AS_CONFED_SEQUENCE", commontypes.ASPath{sequence(65020, 65010, 65000), {Type: commontypes.SegmentTypeConfedSequence, ASNs: []uint32{64512}}}, "AS_CONFED_SEQUENCE(64512) as segment 2 of 2"},
 	}
-	if got.Reason != ValidationReasonUnsupportedASPathSegment {
-		t.Fatalf("Validate() reason=%q, want %q", got.Reason, ValidationReasonUnsupportedASPathSegment)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := v.Validate(&Route{PeerASN: 65020, ASPath: tt.path})
+			if err == nil {
+				t.Fatal("Validate() succeeded, want unsupported segment error")
+			}
+			if got.State != InvalidState {
+				t.Fatalf("Validate() state=%s, want invalid", got.State)
+			}
+			if got.Reason != ValidationReasonUnsupportedASPathSegment {
+				t.Fatalf("Validate() reason=%q, want %q", got.Reason, ValidationReasonUnsupportedASPathSegment)
+			}
+			if !strings.Contains(err.Error(), tt.wantSegment) {
+				t.Fatalf("Validate() error=%q, want it to name the segment %q", err, tt.wantSegment)
+			}
+			if !strings.Contains(err.Error(), tt.path.String()) {
+				t.Fatalf("Validate() error=%q, want it to include the AS path %q", err, tt.path)
+			}
+		})
 	}
 }
 
 func TestValidateReportsUninitializedValidator(t *testing.T) {
 	got, err := (&Validator{}).Validate(&Route{
 		PeerASN: 65020,
-		ASPath:  []uint32{65020, 65010, 65000},
+		ASPath:  seqPath(65020, 65010, 65000),
 	})
 	if err == nil {
 		t.Fatal("Validate() succeeded, want validator initialization error")
@@ -383,7 +417,7 @@ func TestValidateReportsUninitializedValidator(t *testing.T) {
 	}
 }
 
-func TestValidateCustomerPeerStatesAndReasons(t *testing.T) {
+func TestValidateProviderCustomerRoleStatesAndReasons(t *testing.T) {
 	tests := []struct {
 		name         string
 		records      []ASPA
@@ -428,10 +462,12 @@ func TestValidateCustomerPeerStatesAndReasons(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			v := newFileBackedValidator(t, CustomerPeer, false, 0, tt.records)
+			v := newFileBackedValidator(t, false, 0, tt.records)
 			got, err := v.Validate(&Route{
-				PeerASN: 65020,
-				ASPath:  []uint32{65020, 65010, 65000},
+				PeerASN:        65020,
+				ASPath:         seqPath(65020, 65010, 65000),
+				LocalRouteRole: rolePointer(bgp.BGPRoleProvider),
+				PeerRouteRole:  rolePointer(bgp.BGPRoleCustomer),
 			})
 			if err != nil {
 				t.Fatalf("Validate() error=%v", err)
@@ -444,54 +480,234 @@ func TestValidateCustomerPeerStatesAndReasons(t *testing.T) {
 	}
 }
 
-func TestValidateRouteServerRoleIsUnsupported(t *testing.T) {
-	v := newFileBackedValidator(t, RouteServerPeer, false, 0, []ASPA{
-		{Customer: "AS65000", Providers: []string{"AS65010"}, TA: "test"},
-		{Customer: "AS65010", Providers: []string{"AS65020"}, TA: "test"},
-	})
-
-	got, err := v.Validate(&Route{
-		PeerASN: 65020,
-		ASPath:  []uint32{65020, 65010, 65000},
-	})
-	if err != nil {
-		t.Fatalf("Validate() error=%v", err)
-	}
-	assertValidationResult(t, got, UnknownState, ValidationReasonRoleNotSupported, nil, nil)
-}
-
-func TestValidateUnknownRoleMixedResultRequiresRole(t *testing.T) {
-	v := newFileBackedValidator(t, UnknownPeer, false, 0, []ASPA{
+func TestValidateRolePairsSelectExpectedDirection(t *testing.T) {
+	records := []ASPA{
 		{Customer: "AS65000", Providers: []string{"AS65010"}, TA: "test"},
 		{Customer: "AS65010", Providers: []string{"AS65000"}, TA: "test"},
 		{Customer: "AS65020", Providers: []string{"AS65010"}, TA: "test"},
+	}
+	upstreamInvalidPair := []ASPair{{CustomerAS: 65010, ProviderAS: 65020}}
+	tests := []struct {
+		name       string
+		localRole  bgp.BGPRole
+		peerRole   bgp.BGPRole
+		wantState  ValidationState
+		wantReason commontypes.ValidationReason
+		wantPairs  []ASPair
+	}{
+		{"customer to provider uses downstream", bgp.BGPRoleCustomer, bgp.BGPRoleProvider, ValidState, ValidationReasonValid, nil},
+		{"provider to customer uses upstream", bgp.BGPRoleProvider, bgp.BGPRoleCustomer, InvalidState, ValidationReasonNotProviderPlus, upstreamInvalidPair},
+		{"peer pair uses upstream", bgp.BGPRolePeer, bgp.BGPRolePeer, InvalidState, ValidationReasonNotProviderPlus, upstreamInvalidPair},
+		{"route server to client uses upstream", bgp.BGPRoleRS, bgp.BGPRoleRSClient, InvalidState, ValidationReasonNotProviderPlus, upstreamInvalidPair},
+		{"route server client to server uses upstream", bgp.BGPRoleRSClient, bgp.BGPRoleRS, InvalidState, ValidationReasonNotProviderPlus, upstreamInvalidPair},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := newFileBackedValidator(t, false, 0, records)
+			got, err := v.Validate(&Route{
+				PeerASN:        65020,
+				ASPath:         seqPath(65020, 65010, 65000),
+				LocalRouteRole: rolePointer(tt.localRole),
+				PeerRouteRole:  rolePointer(tt.peerRole),
+			})
+			if err != nil {
+				t.Fatalf("Validate() error=%v", err)
+			}
+			assertValidationResult(t, got, tt.wantState, tt.wantReason, tt.wantPairs, nil)
+			if got.UpstreamState != InvalidState || got.DownstreamState != ValidState {
+				t.Fatalf("diagnostic states=(%s,%s), want (invalid,valid)", got.UpstreamState, got.DownstreamState)
+			}
+		})
+	}
+}
+
+func TestValidateTransparentRouteServerClientAllowsPeerASMismatch(t *testing.T) {
+	roleRef, err := NewRouteRoleReference(&RouteRolesConfig{
+		Entries: []RouteRoleEntry{{
+			RouterIP:       "192.0.2.1",
+			PeerIP:         "192.0.2.2",
+			PeerASN:        65000,
+			LocalRouteRole: "routeserverclient",
+			PeerRouteRole:  "routeserver",
+		}},
 	})
+	if err != nil {
+		t.Fatalf("NewRouteRoleReference() error=%v", err)
+	}
+	v := newFileBackedValidatorWithRouteRoleRef(t, false, 0, []ASPA{
+		{Customer: "AS65000", Providers: []string{"AS65010"}, TA: "test"},
+		{Customer: "AS65010", Providers: []string{"AS65020"}, TA: "test"},
+	}, roleRef)
 
 	got, err := v.Validate(&Route{
-		PeerASN: 65020,
-		ASPath:  []uint32{65020, 65010, 65000},
+		PeerASN:  65000,
+		RouterIP: netip.MustParseAddr("192.0.2.1"),
+		PeerIP:   netip.MustParseAddr("192.0.2.2"),
+		ASPath:   seqPath(65020, 65010, 65000),
 	})
 	if err != nil {
 		t.Fatalf("Validate() error=%v", err)
 	}
-	assertValidationResult(t, got, UnknownState, ValidationReasonRoleRequired, []ASPair{{CustomerAS: 65010, ProviderAS: 65020}}, nil)
-	if got.UpstreamState != InvalidState {
-		t.Fatalf("UpstreamState=%s, want invalid", got.UpstreamState)
+	assertValidationResult(t, got, ValidState, ValidationReasonValid, nil, nil)
+}
+
+func TestValidatePeerASMismatchRequiresTransparentRouteServerClientPair(t *testing.T) {
+	records := []ASPA{
+		{Customer: "AS65000", Providers: []string{"AS65010"}, TA: "test"},
+		{Customer: "AS65010", Providers: []string{"AS65020"}, TA: "test"},
 	}
-	if got.DownstreamState != ValidState {
-		t.Fatalf("DownstreamState=%s, want valid", got.DownstreamState)
+	tests := []struct {
+		name      string
+		localRole bgp.BGPRole
+		peerRole  bgp.BGPRole
+	}{
+		{name: "ordinary provider session", localRole: bgp.BGPRoleProvider, peerRole: bgp.BGPRoleCustomer},
+		{name: "route server receiving from its client", localRole: bgp.BGPRoleRS, peerRole: bgp.BGPRoleRSClient},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := newFileBackedValidator(t, false, 0, records)
+			got, err := v.Validate(&Route{
+				PeerASN:        65000,
+				ASPath:         seqPath(65020, 65010, 65000),
+				LocalRouteRole: rolePointer(tt.localRole),
+				PeerRouteRole:  rolePointer(tt.peerRole),
+			})
+			if err == nil {
+				t.Fatal("Validate() error=nil, want peer-AS mismatch error")
+			}
+			if got.State != InvalidState || got.Reason != ValidationReasonPeerASNMismatch {
+				t.Fatalf("Validate() = %s/%q, want invalid/%q", got.State, got.Reason, ValidationReasonPeerASNMismatch)
+			}
+		})
 	}
 }
 
+func TestValidateMessageRolesTakePrecedenceOverYAML(t *testing.T) {
+	roleRef, err := NewRouteRoleReference(&RouteRolesConfig{
+		Entries: []RouteRoleEntry{{
+			RouterIP:       "192.0.2.1",
+			PeerIP:         "192.0.2.2",
+			PeerASN:        65020,
+			LocalRouteRole: "customer",
+			PeerRouteRole:  "provider",
+		}},
+	})
+	if err != nil {
+		t.Fatalf("NewRouteRoleReference() error=%v", err)
+	}
+	records := []ASPA{
+		{Customer: "AS65000", Providers: []string{"AS65010"}, TA: "test"},
+		{Customer: "AS65010", Providers: []string{"AS65000"}, TA: "test"},
+		{Customer: "AS65020", Providers: []string{"AS65010"}, TA: "test"},
+	}
+	v := newFileBackedValidatorWithRouteRoleRef(t, false, 0, records, roleRef)
+
+	got, err := v.Validate(&Route{
+		PeerASN:        65020,
+		RouterIP:       netip.MustParseAddr("192.0.2.1"),
+		PeerIP:         netip.MustParseAddr("192.0.2.2"),
+		ASPath:         seqPath(65020, 65010, 65000),
+		LocalRouteRole: rolePointer(bgp.BGPRoleProvider),
+		PeerRouteRole:  rolePointer(bgp.BGPRoleCustomer),
+	})
+	if err != nil {
+		t.Fatalf("Validate() error=%v", err)
+	}
+	assertValidationResult(t, got, InvalidState, ValidationReasonNotProviderPlus, []ASPair{{CustomerAS: 65010, ProviderAS: 65020}}, nil)
+}
+
+func TestValidateUnknownWhenYAMLRoleLookupMisses(t *testing.T) {
+	roleRef, err := NewRouteRoleReference(&RouteRolesConfig{
+		Entries: []RouteRoleEntry{{
+			RouterIP:       "192.0.2.1",
+			PeerIP:         "192.0.2.2",
+			PeerASN:        65020,
+			LocalRouteRole: "provider",
+			PeerRouteRole:  "customer",
+		}},
+	})
+	if err != nil {
+		t.Fatalf("NewRouteRoleReference() error=%v", err)
+	}
+	records := []ASPA{
+		{Customer: "AS65000", Providers: []string{"AS65010"}, TA: "test"},
+		{Customer: "AS65010", Providers: []string{"AS65000"}, TA: "test"},
+		{Customer: "AS65020", Providers: []string{"AS65010"}, TA: "test"},
+	}
+	v := newFileBackedValidatorWithRouteRoleRef(t, false, 0, records, roleRef)
+
+	got, err := v.Validate(&Route{
+		PeerASN:  65020,
+		RouterIP: netip.MustParseAddr("192.0.2.3"),
+		PeerIP:   netip.MustParseAddr("192.0.2.4"),
+		ASPath:   seqPath(65020, 65010, 65000),
+	})
+	if err != nil {
+		t.Fatalf("Validate() error=%v", err)
+	}
+	assertValidationResult(t, got, UnknownState, ValidationReasonUnknown, nil, nil)
+}
+
+func TestValidateUsesYAMLRolesWhenMessageRolesAreMissing(t *testing.T) {
+	roleRef, err := NewRouteRoleReference(&RouteRolesConfig{
+		Entries: []RouteRoleEntry{{
+			RouterIP:       "192.0.2.1",
+			PeerIP:         "192.0.2.2",
+			PeerASN:        65020,
+			LocalRouteRole: "provider",
+			PeerRouteRole:  "customer",
+		}},
+	})
+	if err != nil {
+		t.Fatalf("NewRouteRoleReference() error=%v", err)
+	}
+	records := []ASPA{
+		{Customer: "AS65000", Providers: []string{"AS65010"}, TA: "test"},
+		{Customer: "AS65010", Providers: []string{"AS65000"}, TA: "test"},
+		{Customer: "AS65020", Providers: []string{"AS65010"}, TA: "test"},
+	}
+	v := newFileBackedValidatorWithRouteRoleRef(t, false, 0, records, roleRef)
+
+	got, err := v.Validate(&Route{
+		PeerASN:  65020,
+		RouterIP: netip.MustParseAddr("192.0.2.1"),
+		PeerIP:   netip.MustParseAddr("192.0.2.2"),
+		ASPath:   seqPath(65020, 65010, 65000),
+	})
+	if err != nil {
+		t.Fatalf("Validate() error=%v", err)
+	}
+	assertValidationResult(t, got, InvalidState, ValidationReasonNotProviderPlus, []ASPair{{CustomerAS: 65010, ProviderAS: 65020}}, nil)
+}
+
+func TestValidateUnknownWhenRouteRolesAreUnavailable(t *testing.T) {
+	v := newFileBackedValidator(t, false, 0, []ASPA{
+		{Customer: "AS65000", Providers: []string{"AS65010"}, TA: "test"},
+	})
+
+	got, err := v.Validate(&Route{
+		PeerASN: 65020,
+		ASPath:  seqPath(65020, 65010, 65000),
+	})
+	if err != nil {
+		t.Fatalf("Validate() error=%v", err)
+	}
+	assertValidationResult(t, got, UnknownState, ValidationReasonUnknown, nil, nil)
+}
+
 func TestValidateSyntheticSourceStripsLeftASN(t *testing.T) {
-	v := newFileBackedValidator(t, CustomerPeer, true, 50123, []ASPA{
+	v := newFileBackedValidator(t, true, 50123, []ASPA{
 		{Customer: "AS65000", Providers: []string{"AS65010"}, TA: "test"},
 		{Customer: "AS65010", Providers: []string{"AS65020"}, TA: "test"},
 	})
 
 	got, err := v.Validate(&Route{
-		PeerASN: 50123,
-		ASPath:  []uint32{50123, 65020, 65010, 65000},
+		PeerASN:        50123,
+		ASPath:         seqPath(50123, 65020, 65010, 65000),
+		LocalRouteRole: rolePointer(bgp.BGPRoleProvider),
+		PeerRouteRole:  rolePointer(bgp.BGPRoleCustomer),
 	})
 	if err != nil {
 		t.Fatalf("Validate() error=%v", err)
@@ -500,7 +716,7 @@ func TestValidateSyntheticSourceStripsLeftASN(t *testing.T) {
 }
 
 func TestValidateMalformedPathReasons(t *testing.T) {
-	v := newFileBackedValidator(t, CustomerPeer, true, 50123, []ASPA{
+	v := newFileBackedValidator(t, true, 50123, []ASPA{
 		{Customer: "AS65000", Providers: []string{"AS65010"}, TA: "test"},
 	})
 
@@ -516,12 +732,12 @@ func TestValidateMalformedPathReasons(t *testing.T) {
 		},
 		{
 			name:       "synthetic AS missing",
-			route:      &Route{PeerASN: 65010, ASPath: []uint32{65010, 65000}},
+			route:      &Route{PeerASN: 65010, ASPath: seqPath(65010, 65000)},
 			wantReason: ValidationReasonSyntheticASMissing,
 		},
 		{
 			name:       "synthetic AS only",
-			route:      &Route{PeerASN: 50123, ASPath: []uint32{50123}},
+			route:      &Route{PeerASN: 50123, ASPath: seqPath(50123)},
 			wantReason: ValidationReasonSyntheticASOnlyPath,
 		},
 	}
@@ -588,12 +804,22 @@ func equalUint32s(a, b []uint32) bool {
 	return true
 }
 
-func newFileBackedValidator(t *testing.T, role PeerRole, synthetic bool, syntheticAS int, records []ASPA) *Validator {
+func newFileBackedValidator(t *testing.T, synthetic bool, syntheticAS int, records []ASPA) *Validator {
 	t.Helper()
-	return newFileBackedValidatorWithStaleAfter(t, role, synthetic, syntheticAS, records, time.Hour)
+	return newFileBackedValidatorWithStaleAfter(t, synthetic, syntheticAS, records, time.Hour)
 }
 
-func newFileBackedValidatorWithStaleAfter(t *testing.T, role PeerRole, synthetic bool, syntheticAS int, records []ASPA, staleAfter time.Duration) *Validator {
+func newFileBackedValidatorWithStaleAfter(t *testing.T, synthetic bool, syntheticAS int, records []ASPA, staleAfter time.Duration) *Validator {
+	t.Helper()
+	return newFileBackedValidatorWithRouteRoleRefAndStaleAfter(t, synthetic, syntheticAS, records, nil, staleAfter)
+}
+
+func newFileBackedValidatorWithRouteRoleRef(t *testing.T, synthetic bool, syntheticAS int, records []ASPA, routeRoleRef RouteRoleReference) *Validator {
+	t.Helper()
+	return newFileBackedValidatorWithRouteRoleRefAndStaleAfter(t, synthetic, syntheticAS, records, routeRoleRef, time.Hour)
+}
+
+func newFileBackedValidatorWithRouteRoleRefAndStaleAfter(t *testing.T, synthetic bool, syntheticAS int, records []ASPA, routeRoleRef RouteRoleReference, staleAfter time.Duration) *Validator {
 	t.Helper()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -611,9 +837,9 @@ func newFileBackedValidatorWithStaleAfter(t *testing.T, role PeerRole, synthetic
 			ExpireAfter:       24 * time.Hour,
 			RequireInitial:    true,
 		},
-		Role:           role,
 		IsSyntheticSrc: synthetic,
 		SyntheticAS:    syntheticAS,
+		RouteRoleRef:   routeRoleRef,
 	}, nil)
 	if err != nil {
 		t.Fatalf("NewValidator() error=%v", err)
@@ -621,6 +847,10 @@ func newFileBackedValidatorWithStaleAfter(t *testing.T, role PeerRole, synthetic
 	waitForSnapshot(t, v)
 
 	return v
+}
+
+func rolePointer(role bgp.BGPRole) *bgp.BGPRole {
+	return &role
 }
 
 func waitForSnapshotState(t *testing.T, v *Validator, want snapshot.SnapshotState) {
@@ -701,4 +931,57 @@ func fixturePath(t *testing.T, name string) string {
 
 	t.Fatalf("fixture %q not found in candidates %v", name, candidates)
 	return ""
+}
+
+func TestValidateUsesEffectivePath(t *testing.T) {
+	v := newFileBackedValidator(t, false, 0, []ASPA{
+		{Customer: "AS65000", Providers: []string{"AS65010"}, TA: "test"},
+		{Customer: "AS65010", Providers: []string{"AS65020"}, TA: "test"},
+	})
+	roles := func(r *Route) *Route {
+		r.LocalRouteRole = rolePointer(bgp.BGPRoleProvider)
+		r.PeerRouteRole = rolePointer(bgp.BGPRoleCustomer)
+		return r
+	}
+
+	t.Run("prepends are collapsed across segments", func(t *testing.T) {
+		got, err := v.Validate(roles(&Route{
+			PeerASN: 65020,
+			ASPath: commontypes.ASPath{
+				{Type: commontypes.SegmentTypeSequence, ASNs: []uint32{65020, 65020, 65010}},
+				{Type: commontypes.SegmentTypeSequence, ASNs: []uint32{65010, 65000, 65000}},
+			},
+		}))
+		if err != nil {
+			t.Fatalf("Validate() error=%v", err)
+		}
+		assertValidationResult(t, got, ValidState, ValidationReasonValid, nil, nil)
+	})
+
+	t.Run("path build error is invalid", func(t *testing.T) {
+		got, err := v.Validate(roles(&Route{
+			PeerASN:   65020,
+			PathError: commontypes.ErrASPathZeroASN,
+		}))
+		if !errors.Is(err, commontypes.ErrASPathZeroASN) {
+			t.Fatalf("Validate() error=%v, want %v", err, commontypes.ErrASPathZeroASN)
+		}
+		if got.State != InvalidState || got.Reason != ValidationReasonInvalidASPath {
+			t.Fatalf("Validate() = %s/%q, want invalid/%q", got.State, got.Reason, ValidationReasonInvalidASPath)
+		}
+	})
+
+	t.Run("unresolved AS_TRANS is unknown", func(t *testing.T) {
+		got, err := v.Validate(roles(&Route{
+			PeerASN:   65020,
+			ASPath:    seqPath(65020, commontypes.ASTrans, 65000),
+			PathFlags: commontypes.PathUnresolvedASTrans,
+		}))
+		if err != nil {
+			t.Fatalf("Validate() error=%v", err)
+		}
+		if got.State != UnknownState || got.Reason != ValidationReasonUnresolvedASTrans {
+			t.Fatalf("Validate() = %s/%q, want unknown/%q", got.State, got.Reason, ValidationReasonUnresolvedASTrans)
+		}
+	})
 }

@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "name": "rpki-more-specific-exceeds-max-length",
+  "description": "Inject 198.51.115.0/25 and assert RPKI invalid / prefix_length_exceeded.",
+  "tags": [
+    "rpki",
+    "ipv4"
+  ],
+  "inject": {
+    "path": "/v1/routes",
+    "body": {
+      "address_family": "ipv4/unicast",
+      "action": "announce",
+      "nlri": {
+        "prefix": "198.51.115.0/25"
+      },
+      "next_hops": [
+        "10.2.1.5"
+      ],
+      "as_path_segments": [
+        {
+          "type": "as_sequence",
+          "asns": [
+            64550,
+            65007
+          ]
+        }
+      ],
+      "origin": "igp"
+    }
+  },
+  "observe": {
+    "source": "kafka",
+    "topic": "gobmp.validated.unicast_prefix_v4",
+    "timeout": "120",
+    "match": {
+      "Outcome": [
+        {
+          "Validator": "rpki",
+          "State": "invalid",
+          "Reason": "prefix_length_exceeded",
+          "Error": null,
+          "Details": "198.51.115.0/25"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "contains": {
+      "Route": {
+        "Action": "add",
+        "Prefix": "198.51.115.0",
+        "PrefixLen": 25,
+        "IsIPv4": true,
+        "ASPathSegments": [
+          {
+            "type": 2,
+            "asns": [
+              50123
+            ]
+          },
+          {
+            "type": 2,
+            "asns": [
+              64550,
+              65007
+            ]
+          }
+        ]
+      },
+      "Outcome": [
+        {
+          "Validator": "rpki",
+          "State": "invalid",
+          "Reason": "prefix_length_exceeded"
+        }
+      ]
+    }
+  },
+  "cleanup": {
+    "path": "/v1/routes",
+    "body": {
+      "address_family": "ipv4/unicast",
+      "action": "withdraw",
+      "nlri": {
+        "prefix": "198.51.115.0/25"
+      }
+    }
+  }
+}

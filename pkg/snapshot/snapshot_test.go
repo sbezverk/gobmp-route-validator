@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -410,13 +411,14 @@ func TestNewSnapshotRejectsExpiredFallbackFile(t *testing.T) {
 	defer restoreHTTPClient()
 
 	sm := newTestManager(t, &SourceConfig{
-		Name:           "expired-snapshot",
-		SourceType:     "url",
-		SourceFormat:   "json",
-		SourceFile:     sourceFile,
-		SourceURLs:     []string{"https://example.com/snapshot.json"},
-		ExpireAfter:    time.Hour,
-		RequireInitial: true,
+		Name:                     "expired-snapshot",
+		SourceType:               "url",
+		SourceFormat:             "json",
+		SourceFile:               sourceFile,
+		SourceURLs:               []string{"https://example.com/snapshot.json"},
+		ExpireAfter:              time.Hour,
+		RequireInitial:           true,
+		AllowExpiredFileSnapshot: true,
 	})
 
 	snap, status, err := sm.newSnapshot(context.Background())
@@ -544,6 +546,43 @@ func TestManagerLoadsInitialSnapshotAndUpdatesStats(t *testing.T) {
 	}
 	if stats.SnapshotSwapsTotal != 1 {
 		t.Fatalf("SnapshotSwapsTotal = %d, want 1", stats.SnapshotSwapsTotal)
+	}
+}
+
+func TestManagerKeepsAllowedExpiredFileSnapshotAvailable(t *testing.T) {
+	sourceFile := writeTestSnapshotFile(t, t.TempDir(), "expired-manager.json", time.Now().UTC().Add(-48*time.Hour), []string{"fixture"})
+	sm := newTestManager(t, &SourceConfig{
+		Name:                     "expired-file-manager",
+		SourceType:               "file",
+		SourceFormat:             "json",
+		SourceFile:               sourceFile,
+		LoadRetryInterval:        10 * time.Millisecond,
+		RefreshInterval:          time.Hour,
+		StaleAfter:               time.Hour,
+		ExpireAfter:              2 * time.Minute,
+		RequireInitial:           true,
+		AllowExpiredFileSnapshot: true,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	if err := sm.Start(ctx); err != nil {
+		t.Fatalf("Start returned error: %v", err)
+	}
+	waitUntil(t, time.Second, func() bool {
+		return sm.GetStatsSnapshot().SnapshotRefreshSuccessTotal > 0
+	})
+
+	// An expired fixture used to start an already-fired expiry timer, causing
+	// the manager to discard and reload the same file continuously.
+	time.Sleep(50 * time.Millisecond)
+
+	snap, state := sm.Current()
+	if snap == nil || snap.Store == nil {
+		t.Fatalf("Current() returned snapshot=%+v, state=%s; want loaded snapshot", snap, state)
+	}
+	if got := sm.GetStatsSnapshot().SnapshotRefreshSuccessTotal; got != 1 {
+		t.Fatalf("SnapshotRefreshSuccessTotal = %d, want 1 without an expiry-triggered reload", got)
 	}
 }
 
@@ -675,4 +714,265 @@ func waitUntil(t *testing.T, timeout time.Duration, condition func() bool) {
 	}
 
 	t.Fatalf("condition was not met within %s", timeout)
+}
+
+func TestMakeBeforeExpireLead(t *testing.T) {
+	tests := []struct {
+		name        string
+		expireAfter time.Duration
+		want        time.Duration
+	}{
+		{"default 24h is capped", 24 * time.Hour, 3 * time.Minute},
+		{"cap boundary", 30 * time.Minute, 3 * time.Minute},
+		{"10 minutes scales to 1 minute", 10 * time.Minute, time.Minute},
+		{"min lead boundary", 100 * time.Second, 10 * time.Second},
+		{"below min lead is disabled", 99 * time.Second, 0},
+		{"zero is disabled", 0, 0},
+		{"negative is disabled", -time.Hour, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := makeBeforeExpireLead(tt.expireAfter); got != tt.want {
+				t.Fatalf("makeBeforeExpireLead(%s) = %s, want %s", tt.expireAfter, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestResetMakeBeforeExpireTimer(t *testing.T) {
+	t.Run("arms the timer lead before expiry", func(t *testing.T) {
+		timer := time.NewTimer(time.Hour)
+		defer timer.Stop()
+		// ExpireAfter of 100s gives a 10s lead, so the timer is due 50ms from now.
+		freshness := time.Now().Add(-90*time.Second + 50*time.Millisecond)
+		resetMakeBeforeExpireTimer(timer, freshness, 100*time.Second)
+
+		select {
+		case <-timer.C:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timer did not fire")
+		}
+	})
+
+	t.Run("re-arms a timer that already fired", func(t *testing.T) {
+		timer := time.NewTimer(time.Millisecond)
+		<-timer.C
+		resetMakeBeforeExpireTimer(timer, time.Now().Add(-90*time.Second+50*time.Millisecond), 100*time.Second)
+
+		select {
+		case <-timer.C:
+		case <-time.After(2 * time.Second):
+			t.Fatal("re-armed timer did not fire")
+		}
+	})
+
+	t.Run("fires immediately when the lead point is already past", func(t *testing.T) {
+		timer := time.NewTimer(time.Hour)
+		defer timer.Stop()
+		resetMakeBeforeExpireTimer(timer, time.Now().Add(-time.Hour), 100*time.Second)
+
+		select {
+		case <-timer.C:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timer did not fire")
+		}
+	})
+
+	t.Run("stops the timer and drains a pending tick when disabled", func(t *testing.T) {
+		timer := time.NewTimer(time.Millisecond)
+		time.Sleep(20 * time.Millisecond)
+		// ExpireAfter of 1s gives a lead below the minimum, which disables the step.
+		resetMakeBeforeExpireTimer(timer, time.Now(), time.Second)
+
+		select {
+		case <-timer.C:
+			t.Fatal("disabled timer fired")
+		case <-time.After(50 * time.Millisecond):
+		}
+	})
+}
+
+// scriptedBuilder numbers Decode calls and lets a test change or fail a specific call.
+type scriptedBuilder struct {
+	calls  atomic.Int32
+	script func(call int, store *testStore) error
+}
+
+func (b *scriptedBuilder) Decode(ctx context.Context, r io.Reader) (*testStore, SnapshotMetadata, error) {
+	call := int(b.calls.Add(1))
+	var store testStore
+	if err := json.NewDecoder(r).Decode(&store); err != nil {
+		return nil, SnapshotMetadata{}, err
+	}
+	if b.script != nil {
+		if err := b.script(call, &store); err != nil {
+			return nil, SnapshotMetadata{}, err
+		}
+	}
+	generatedAt, err := time.Parse(time.RFC3339Nano, store.GeneratedAt)
+	if err != nil {
+		return nil, SnapshotMetadata{}, err
+	}
+
+	return &store, SnapshotMetadata{GeneratedAt: generatedAt, EntriesCount: len(store.Entries)}, nil
+}
+
+func (b *scriptedBuilder) Check(ctx context.Context, store *testStore) error {
+	return testSnapshotBuilder{}.Check(ctx, store)
+}
+
+// freshCandidate makes every Decode after the initial load return a newly generated table.
+func freshCandidate(entry string) func(int, *testStore) error {
+	return func(call int, store *testStore) error {
+		if call >= 2 {
+			store.GeneratedAt = time.Now().UTC().Format(time.RFC3339Nano)
+			store.Entries = []string{entry}
+		}
+		return nil
+	}
+}
+
+// startMakeBeforeExpireManager starts a manager with a 100s ExpireAfter (10s make-before-expire lead)
+// whose initial snapshot is generated expireIn short of its expiry.
+func startMakeBeforeExpireManager(t *testing.T, expireIn, refreshInterval time.Duration, builder *scriptedBuilder) *SnapshotManager[testStore] {
+	t.Helper()
+	const expireAfter = 100 * time.Second
+	sourceFile := writeTestSnapshotFile(t, t.TempDir(), "make-before-expire.json", time.Now().UTC().Add(-(expireAfter - expireIn)), []string{"initial"})
+	sm, err := NewSnapshotManager[testStore](&SourceConfig{
+		Name:              "make-before-expire",
+		SourceType:        "file",
+		SourceFormat:      "json",
+		SourceFile:        sourceFile,
+		LoadRetryInterval: 10 * time.Millisecond,
+		RefreshInterval:   refreshInterval,
+		StaleAfter:        50 * time.Second,
+		ExpireAfter:       expireAfter,
+		RequireInitial:    true,
+	}, builder)
+	if err != nil {
+		t.Fatalf("NewSnapshotManager returned error: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	if err := sm.Start(ctx); err != nil {
+		t.Fatalf("Start returned error: %v", err)
+	}
+
+	return sm
+}
+
+func currentEntry(sm *SnapshotManager[testStore]) string {
+	snap, _ := sm.Current()
+	if snap == nil || snap.Store == nil || len(snap.Store.Entries) == 0 {
+		return ""
+	}
+
+	return snap.Store.Entries[0]
+}
+
+func TestManagerInstallsCandidateAtExpiry(t *testing.T) {
+	builder := &scriptedBuilder{script: freshCandidate("candidate")}
+	sm := startMakeBeforeExpireManager(t, 600*time.Millisecond, time.Hour, builder)
+
+	waitUntil(t, 3*time.Second, func() bool { return currentEntry(sm) == "candidate" })
+
+	stats := sm.GetStatsSnapshot()
+	if stats.SnapshotExpiresTotal != 0 {
+		t.Fatalf("SnapshotExpiresTotal = %d, want 0 when a candidate replaces the expiring snapshot", stats.SnapshotExpiresTotal)
+	}
+	if stats.SnapshotCandidatesBuildSuccessTotal != 1 {
+		t.Fatalf("SnapshotCandidatesBuildSuccessTotal = %d, want 1", stats.SnapshotCandidatesBuildSuccessTotal)
+	}
+	if _, state := sm.Current(); state == SnapshotExpired || state == SnapshotUnavailable {
+		t.Fatalf("state = %s, want a usable state", state)
+	}
+	if got := builder.calls.Load(); got != 2 {
+		t.Fatalf("Decode calls = %d, want 2 (initial load and one candidate)", got)
+	}
+}
+
+func TestManagerRejectsCandidateThatIsNotNewer(t *testing.T) {
+	// The source never publishes a newer table, so the candidate has the same
+	// generation time and is already expired when the expiry timer fires.
+	builder := &scriptedBuilder{}
+	sm := startMakeBeforeExpireManager(t, 600*time.Millisecond, time.Hour, builder)
+
+	waitUntil(t, 3*time.Second, func() bool { return sm.GetStatsSnapshot().SnapshotExpiresTotal == 1 })
+
+	if _, state := sm.Current(); state != SnapshotExpired {
+		t.Fatalf("state = %s, want %s", state, SnapshotExpired)
+	}
+	if got := sm.GetStatsSnapshot().SnapshotCandidatesBuildSuccessTotal; got != 1 {
+		t.Fatalf("SnapshotCandidatesBuildSuccessTotal = %d, want 1", got)
+	}
+}
+
+func TestManagerRefreshTickInstallsCandidateNearExpiry(t *testing.T) {
+	builder := &scriptedBuilder{script: func(call int, store *testStore) error {
+		if call == 2 {
+			return freshCandidate("candidate")(call, store)
+		}
+		return freshCandidate("refreshed")(call, store)
+	}}
+	// Expiry is 5s away, so only the refresh tick can explain a swap this early.
+	sm := startMakeBeforeExpireManager(t, 5*time.Second, 100*time.Millisecond, builder)
+
+	waitUntil(t, 2*time.Second, func() bool { return currentEntry(sm) == "candidate" })
+
+	if got := sm.GetStatsSnapshot().SnapshotExpiresTotal; got != 0 {
+		t.Fatalf("SnapshotExpiresTotal = %d, want 0", got)
+	}
+	// The next tick is no longer close to expiry and takes the normal refresh path.
+	waitUntil(t, 2*time.Second, func() bool { return currentEntry(sm) == "refreshed" })
+	if got := sm.GetStatsSnapshot().SnapshotCandidatesBuildSuccessTotal; got != 1 {
+		t.Fatalf("SnapshotCandidatesBuildSuccessTotal = %d, want 1: the timer must not rebuild a candidate after the install", got)
+	}
+}
+
+func TestManagerRefreshTickFetchesWhenCandidateBuildFailed(t *testing.T) {
+	builder := &scriptedBuilder{script: func(call int, store *testStore) error {
+		if call == 2 {
+			return errors.New("candidate build failed")
+		}
+		return freshCandidate("refreshed")(call, store)
+	}}
+	sm := startMakeBeforeExpireManager(t, 5*time.Second, 100*time.Millisecond, builder)
+
+	waitUntil(t, 2*time.Second, func() bool { return currentEntry(sm) == "refreshed" })
+
+	stats := sm.GetStatsSnapshot()
+	if stats.SnapshotCandidatesBuildFailureTotal != 1 {
+		t.Fatalf("SnapshotCandidatesBuildFailureTotal = %d, want 1", stats.SnapshotCandidatesBuildFailureTotal)
+	}
+	if stats.SnapshotExpiresTotal != 0 {
+		t.Fatalf("SnapshotExpiresTotal = %d, want 0", stats.SnapshotExpiresTotal)
+	}
+}
+
+func TestManagerSkipsCandidateBuildWhenLeadIsDisabled(t *testing.T) {
+	sourceFile := writeTestSnapshotFile(t, t.TempDir(), "short-expiry.json", time.Now().UTC(), []string{"short"})
+	sm := newTestManager(t, &SourceConfig{
+		Name:              "short-expiry",
+		SourceType:        "file",
+		SourceFormat:      "json",
+		SourceFile:        sourceFile,
+		LoadRetryInterval: 10 * time.Millisecond,
+		RefreshInterval:   time.Hour,
+		StaleAfter:        200 * time.Millisecond,
+		ExpireAfter:       500 * time.Millisecond,
+		RequireInitial:    true,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := sm.Start(ctx); err != nil {
+		t.Fatalf("Start returned error: %v", err)
+	}
+
+	waitUntil(t, 3*time.Second, func() bool { return sm.GetStatsSnapshot().SnapshotExpiresTotal >= 1 })
+
+	stats := sm.GetStatsSnapshot()
+	if stats.SnapshotCandidatesBuildSuccessTotal != 0 || stats.SnapshotCandidatesBuildFailureTotal != 0 {
+		t.Fatalf("candidate builds = %d success, %d failure; want none when the lead is disabled",
+			stats.SnapshotCandidatesBuildSuccessTotal, stats.SnapshotCandidatesBuildFailureTotal)
+	}
 }

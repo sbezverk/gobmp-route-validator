@@ -1,0 +1,100 @@
+{
+  "schema_version": 1,
+  "name": "rpki-final-confederation-sequence",
+  "description": "Inject 198.51.118.0/24 and assert RPKI uses the local ASN 5070 and matches its ROA.",
+  "tags": [
+    "rpki",
+    "ipv4"
+  ],
+  "inject": {
+    "path": "/v1/routes",
+    "body": {
+      "address_family": "ipv4/unicast",
+      "action": "announce",
+      "nlri": {
+        "prefix": "198.51.118.0/24"
+      },
+      "next_hops": [
+        "10.2.1.5"
+      ],
+      "as_path_segments": [
+        {
+          "type": "as_sequence",
+          "asns": [
+            64580
+          ]
+        },
+        {
+          "type": "as_confed_sequence",
+          "asns": [
+            65010
+          ]
+        }
+      ],
+      "origin": "igp"
+    }
+  },
+  "observe": {
+    "source": "kafka",
+    "topic": "gobmp.validated.unicast_prefix_v4",
+    "timeout": "120",
+    "match": {
+      "Outcome": [
+        {
+          "Validator": "rpki",
+          "State": "valid",
+          "Reason": "matching_roa",
+          "Error": null,
+          "Details": "198.51.118.0/24"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "contains": {
+      "Route": {
+        "Action": "add",
+        "Prefix": "198.51.118.0",
+        "PrefixLen": 24,
+        "IsIPv4": true,
+        "ASPathSegments": [
+          {
+            "type": 2,
+            "asns": [
+              50123
+            ]
+          },
+          {
+            "type": 2,
+            "asns": [
+              64580
+            ]
+          },
+          {
+            "type": 3,
+            "asns": [
+              65010
+            ]
+          }
+        ]
+      },
+      "Outcome": [
+        {
+          "Validator": "rpki",
+          "State": "valid",
+          "Reason": "matching_roa"
+        }
+      ]
+    }
+  },
+  "cleanup": {
+    "path": "/v1/routes",
+    "body": {
+      "address_family": "ipv4/unicast",
+      "action": "withdraw",
+      "nlri": {
+        "prefix": "198.51.118.0/24"
+      }
+    }
+  }
+}

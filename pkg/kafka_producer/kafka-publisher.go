@@ -54,10 +54,10 @@ type TopicSpec struct {
 }
 
 type MessageMetadata struct {
-	Topic      string
-	Partition  int32
-	Offset     int64
-	OnDelivery func(error)
+	SourceTopic     string
+	SourcePartition int32
+	SourceOffset    int64
+	OnDelivery      func(error)
 }
 
 var _ pub.Publisher = &publisher{}
@@ -89,7 +89,8 @@ func (p *publisher) Start() error {
 					if err.Msg != nil {
 						if err.Msg.Metadata != nil {
 							if meta, ok := err.Msg.Metadata.(*MessageMetadata); ok {
-								glog.Errorf("failed to produce message: topic=%s partition=%d offset=%d: %v", meta.Topic, meta.Partition, meta.Offset, err.Err)
+								glog.Errorf("failed to produce message: output_topic=%s source_topic=%s source_partition=%d source_offset=%d: %v",
+									err.Msg.Topic, meta.SourceTopic, meta.SourcePartition, meta.SourceOffset, err.Err)
 								if meta.OnDelivery != nil {
 									meta.OnDelivery(err.Err)
 								}
@@ -107,7 +108,8 @@ func (p *publisher) Start() error {
 				// message successfully produced
 				if msg.Metadata != nil {
 					if meta, ok := msg.Metadata.(*MessageMetadata); ok {
-						glog.Infof("message produced: topic=%s partition=%d offset=%d", meta.Topic, meta.Partition, meta.Offset)
+						glog.Infof("message produced: output_topic=%s partition=%d offset=%d source_topic=%s source_partition=%d source_offset=%d",
+							msg.Topic, msg.Partition, msg.Offset, meta.SourceTopic, meta.SourcePartition, meta.SourceOffset)
 						if meta.OnDelivery != nil {
 							meta.OnDelivery(nil)
 						}
@@ -159,10 +161,10 @@ func (p *publisher) Enqueue(ctx context.Context, event *commontypes.ValidationEv
 	}
 
 	meta := &MessageMetadata{
-		Topic:      topic,
-		Partition:  int32(partition),
-		Offset:     offset,
-		OnDelivery: onDelivery,
+		SourceTopic:     topic,
+		SourcePartition: int32(partition),
+		SourceOffset:    offset,
+		OnDelivery:      onDelivery,
 	}
 	pubTopic, ok := p.topicsMap[topic]
 	if !ok {

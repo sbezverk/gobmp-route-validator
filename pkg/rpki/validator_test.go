@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	commontypes "github.com/sbezverk/gobmp-route-validator/pkg/common_types"
 	"github.com/sbezverk/gobmp-route-validator/pkg/snapshot"
 )
 
@@ -214,6 +215,77 @@ func TestValidate(t *testing.T) {
 			}
 			if got.RoutePrefix.IsValid() && got.RoutePrefix != got.RoutePrefix.Masked() {
 				t.Fatalf("returned non-canonical prefix %s", got.RoutePrefix)
+			}
+		})
+	}
+}
+
+func TestValidateOriginASStates(t *testing.T) {
+	v := newTestValidator(t, "validator_roas.json")
+	tests := []struct {
+		name             string
+		route            Route
+		wantState        ValidationState
+		wantReason       commontypes.ValidationReason
+		wantRouteOrigin  uint32
+		checkRouteOrigin bool
+	}{
+		{
+			name: "none does not match preserved display ASN",
+			route: Route{
+				Prefix: "10.0.0.0", PrefixLen: 8, OriginAS: 65000,
+				OriginASState: OriginASNone,
+			},
+			wantState: InvalidState, wantReason: ValidationReasonOriginASNone,
+			wantRouteOrigin: 65000, checkRouteOrigin: true,
+		},
+		{
+			name: "none without covering ROA is not found",
+			route: Route{
+				Prefix: "198.51.100.0", PrefixLen: 24, OriginAS: 65000,
+				OriginASState: OriginASNone,
+			},
+			wantState: NotFoundState, wantReason: ValidationReasonNoCoveringROA,
+			wantRouteOrigin: 65000, checkRouteOrigin: true,
+		},
+		{
+			name: "none with zero display ASN still checks coverage",
+			route: Route{
+				Prefix: "10.0.0.0", PrefixLen: 8,
+				OriginASState: OriginASNone,
+			},
+			wantState: InvalidState, wantReason: ValidationReasonOriginASNone,
+			wantRouteOrigin: 0, checkRouteOrigin: true,
+		},
+		{
+			name: "unknown with zero display ASN remains unknown",
+			route: Route{
+				Prefix: "10.0.0.0", PrefixLen: 8,
+				OriginASState: OriginASUnknown,
+			},
+			wantState: UnknownState, wantReason: ValidationReasonOriginASUnknown,
+		},
+		{
+			name: "invalid state does not match preserved display ASN",
+			route: Route{
+				Prefix: "10.0.0.0", PrefixLen: 8, OriginAS: 65000,
+				OriginASState: OriginASInvalid,
+			},
+			wantState: InvalidState, wantReason: ValidationReasonOriginASMismatch,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := v.Validate(&tt.route)
+			if err != nil {
+				t.Fatalf("Validate() error=%v", err)
+			}
+			if got.State != tt.wantState || got.Reason != tt.wantReason {
+				t.Fatalf("Validate()=(%s,%q), want (%s,%q)", got.State, got.Reason, tt.wantState, tt.wantReason)
+			}
+			if tt.checkRouteOrigin && got.RouteOriginAS != tt.wantRouteOrigin {
+				t.Fatalf("RouteOriginAS=%d, want %d", got.RouteOriginAS, tt.wantRouteOrigin)
 			}
 		})
 	}

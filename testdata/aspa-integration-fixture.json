@@ -1,0 +1,83 @@
+{
+  "metadata": {
+    "generated": 1797242032,
+    "generatedTime": "2026-12-14T09:53:52Z"
+  },
+  "aspas": [
+    {
+      "customer": "AS65000",
+      "providers": ["AS65010"],
+      "ta": "integration-test"
+    },
+    {
+      "customer": "AS65010",
+      "providers": ["AS65020"],
+      "ta": "integration-test"
+    },
+    {
+      "customer": "AS65020",
+      "providers": ["AS65030"],
+      "ta": "integration-test"
+    },
+    {
+      "customer": "AS65100",
+      "providers": ["AS65110"],
+      "ta": "integration-test"
+    },
+    {
+      "customer": "AS65110",
+      "providers": ["AS65120"],
+      "ta": "integration-test"
+    },
+    {
+      "customer": "AS65120",
+      "providers": ["AS65199"],
+      "ta": "integration-test"
+    },
+    {
+      "customer": "AS65200",
+      "providers": ["AS65210"],
+      "ta": "integration-test"
+    },
+    {
+      "customer": "AS65210",
+      "providers": ["AS65220"],
+      "ta": "integration-test"
+    },
+    {
+      "customer": "AS65220",
+      "providers": ["AS65299"],
+      "ta": "integration-test"
+    },
+    {
+      "customer": "AS65230",
+      "providers": ["AS65220"],
+      "ta": "integration-test"
+    },
+    {
+      "customer": "AS65300",
+      "providers": ["AS65310"],
+      "ta": "integration-test"
+    },
+    {
+      "customer": "AS65310",
+      "providers": ["AS65399"],
+      "ta": "integration-test"
+    },
+    {
+      "customer": "AS65330",
+      "providers": ["AS65399"],
+      "ta": "integration-test"
+    },
+    {
+      "customer": "AS65340",
+      "providers": ["AS65330"],
+      "ta": "integration-test"
+    },
+    {
+      "customer": "AS65400",
+      "providers": ["AS65410"],
+      "ta": "integration-test"
+    }
+  ]
+}

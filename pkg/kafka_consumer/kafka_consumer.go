@@ -144,11 +144,28 @@ func tempProcFunc(ctx context.Context, msgChan <-chan *commontypes.ObservedDeliv
 				glog.Info("message channel closed")
 				return
 			}
+			if msg == nil {
+				glog.Warningf("nil message received")
+				continue
+			}
+			if msg.AckCh == nil {
+				glog.Warningf("cannot acknowledge message: AckCh is nil")
+				continue
+			}
 			complete := func(err error) {
+				if msg.AckCh == nil {
+					glog.Warningf("cannot acknowledge message: AckCh is nil")
+					return
+				}
 				select {
 				case msg.AckCh <- err:
 				case <-ctx.Done():
 				}
+			}
+			if msg.ObservedKafkaMessage == nil {
+				glog.Warningf("nil observed Kafka message received")
+				complete(nil)
+				continue
 			}
 			typedMsg, ok := afisafiProcessor[msg.Topic]
 			if !ok {
@@ -232,6 +249,27 @@ func (kc *kafkaStats) GetStatsJson() ([]byte, error) {
 	return json.Marshal(b)
 }
 
+func ackMsg(AckCh chan error, errCh chan<- error, ctx context.Context, errMsg string) {
+	if AckCh != nil {
+		select {
+		case AckCh <- nil:
+		case <-ctx.Done():
+			return
+		}
+	}
+	select {
+	case errCh <- func() error {
+		if len(errMsg) > 0 {
+			return fmt.Errorf("%s", errMsg)
+		} else {
+			return nil
+		}
+	}():
+	case <-ctx.Done():
+		return
+	}
+}
+
 func process(ctx context.Context, batchCh <-chan []kafka_std_consumer.Message, msgCh chan<- *commontypes.ObservedDelivery, errCh chan<- error, workers *sync.WaitGroup) {
 	defer workers.Done()
 	for {
@@ -252,14 +290,18 @@ func process(ctx context.Context, batchCh <-chan []kafka_std_consumer.Message, m
 
 			// Process each message individually so validation can acknowledge per message.
 			for _, msg := range batch {
+				if msg.AckCh == nil {
+					glog.Warningf("cannot acknowledge message: AckCh is nil")
+					continue
+				}
+				if msg.Msg == nil {
+					ackMsg(msg.AckCh, errCh, ctx, "nil message received")
+					glog.Warningf("nil message received")
+					continue
+				}
 				if len(msg.Msg.Value) == 0 {
 					glog.Warningf("empty message value for topic %q partition %d offset %d", msg.Msg.Topic, msg.Msg.Partition, msg.Msg.Offset)
-					msg.AckCh <- nil
-					select {
-					case errCh <- fmt.Errorf("empty message value"):
-					case <-ctx.Done():
-						return
-					}
+					ackMsg(msg.AckCh, errCh, ctx, "empty message value")
 					continue
 				}
 				ts := msg.Msg.Timestamp
